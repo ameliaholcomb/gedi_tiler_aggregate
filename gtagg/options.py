@@ -31,8 +31,6 @@ _ENDING = [
                        "sensitivity_l2a > 0.98; or none"),
     ("part", "1/1", "which share of the work this job does: 1/1 is all of it, "
                     "3/20 is the third of 20 jobs"),
-    ("output_folder", "dps", "dps (the job's own DPS output folder), or an s3:// "
-                             "folder to write to"),
 ]
 # (name, default, help), in the order of the DPS job forms. No default: required.
 FIELDS = {

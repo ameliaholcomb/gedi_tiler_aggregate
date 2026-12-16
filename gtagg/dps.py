@@ -1,43 +1,79 @@
-"""Submit a run as DPS jobs: job i of n does the i-th share of the work."""
+"""Run a tool as DPS jobs: submit them, resubmit any that failed, and when
+all have finished merge their results."""
 
+import collections
+import math
 import tempfile
-import time
 
 from gtiler.common.s3_utils import call_maap_api
 
-from gtagg import options, run, store
+from gtagg import merge, options, run, store
 
 ALGORITHMS = {"aggregate": "gedi-tiler-aggregate", "sample": "gedi-tiler-sample"}
 CONSOLE = "https://console.maap-project.org/batches"
 
+# The work is split into jobs of about JOB_MINUTES, but no more than MAX_JOBS
+# of them. Minutes for each database tile a partition reads, as measured on
+# the 8 GB queue (maps: CONUS at 2 km; samples: two 30 m tiles in the Congo).
+JOB_MINUTES = 30
+MAX_JOBS = 100
+MINUTES_PER_TILE = {"aggregate": 0.4, "sample": 0.75}
 
-def submit(tool, opts, n_jobs, version, queue, burst=50, pause=180):
-    """Submit the unfinished jobs of a run. `opts` are the tool's options as
-    text; output_folder is 'dps' or an s3:// folder."""
+
+def n_jobs(tool, partitions):
+    minutes = sum(len(tiles) for tiles in partitions.values()) * MINUTES_PER_TILE[tool]
+    return max(1, min(MAX_JOBS, len(partitions), math.ceil(minutes / JOB_MINUTES)))
+
+
+def submissions(maap, name):
+    """(number of submissions of this run so far, how many of their jobs are
+    still waiting or running)."""
+    k, active = 0, 0
+    while True:
+        found = call_maap_api(maap.listJobs, tag=f"{name}_{k + 1}", page_size=MAX_JOBS,
+                              get_job_details=False).json().get("jobs", [])
+        if not found:
+            return k, active
+        status = collections.Counter(next(iter(j.values())).get("status") for j in found)
+        active += status["job-queued"] + status["job-started"]
+        k += 1
+
+
+def run_on_dps(tool, opts, to, version, queue, jobs=None):
+    """One step of a run on DPS: submit its jobs, or resubmit those that
+    failed, or, when all have finished, merge their results into `to`."""
     spec = options.make_spec(tool, opts)
     name = spec["name"]
-    folder = None if opts["output_folder"] == "dps" else opts["output_folder"]
-    merge_hint = f"gt_merge --name {name}" + (f" --output_folder {folder}" if folder else "")
-
     # Check the options here, where mistakes are quick to fix.
     with tempfile.TemporaryDirectory() as tmp:
         con, *_, partitions, _ = run.prepare(spec, tmp)
         con.close()
     if not partitions:
         raise SystemExit("The database has no GEDI shots in this region.")
-    n = min(n_jobs, len(partitions))
-    finished = store.jobs(name, store.run_files(name, folder))
+
+    finished = store.jobs(name, store.run_files(name))
     store.check_same_run(name, finished, spec)
+    # Split as the run's earlier jobs were, if there are any.
+    n = next(iter(finished))[1] if finished else min(jobs or n_jobs(tool, partitions),
+                                                     len(partitions))
     todo = [i for i in range(1, n + 1) if (i, n) not in finished]
     if not todo:
-        print(f"All {n} jobs of '{name}' have finished. To get the results:\n  {merge_hint}")
+        print(f"All {n} jobs of '{name}' have finished.")
+        merge.merge(name, to=to)
         return
-    if len(todo) < n:
-        print(f"{n - len(todo)} of {n} jobs have finished; submitting the other {len(todo)}.")
 
-    tag = f"{name}_{time.strftime('%Y%m%d-%H%M')}"
     maap = store.maap()
-    for k, i in enumerate(todo):
+    generation, active = submissions(maap, name)
+    tag = f"{name}_{generation}"
+    if active:
+        print(f"{n - len(todo)} of {n} jobs of '{name}' have finished, and {active} are "
+              f"still waiting or running.\nWatch them at {CONSOLE}/{tag}\n"
+              "Run this same command again when they have ended.")
+        return
+    if generation:
+        print(f"{len(todo)} of {n} jobs of '{name}' did not finish; submitting them again.")
+    tag = f"{name}_{generation + 1}"
+    for k, i in enumerate(todo, start=1):
         job = call_maap_api(
             maap.submitJob, identifier=tag, algo_id=ALGORITHMS[tool], version=version,
             queue=queue, **{**opts, "part": f"{i}/{n}"},
@@ -45,11 +81,9 @@ def submit(tool, opts, n_jobs, version, queue, burst=50, pause=180):
         if job.status == "failed":
             raise SystemExit(f"Job {i} could not be submitted: {job.error_details}\n"
                              "Run the same command again to submit the rest.")
-        # Bursts of submissions can overload the MAAP API.
-        if (k + 1) % burst == 0 and k + 1 < len(todo):
-            print(f"Submitted {k + 1}/{len(todo)}; pausing {pause} s")
-            time.sleep(pause)
-    print(f"Submitted {len(todo)} jobs for {len(partitions)} partitions.\n"
+        if k % 10 == 0 and k < len(todo):
+            print(f"Submitted {k} of {len(todo)} jobs ...", flush=True)
+    print(f"Submitted {len(todo)} jobs for {len(partitions)} partitions of work.\n"
           f"Watch them at {CONSOLE}/{tag}\n"
-          "When they have all ended, run this same command again: it resubmits any "
-          f"job that failed. When it says all have finished:\n  {merge_hint}")
+          "When they have ended, run this same command again. It resubmits any job that "
+          f"failed; when all have finished, it merges their results into {to}")

@@ -9,6 +9,7 @@ GeoTIFF per period.
 
 import math
 import os
+import re
 import tempfile
 
 import numpy as np
@@ -48,33 +49,45 @@ def finished_run(name, folder):
     return spec, files, {p: parts[p] for p in wanted if p in parts}
 
 
-def merge(name, folder=None, to=".", remove_parts=False):
-    """Write <name>.parquet, and for maps <name>.tif, of a finished run."""
+def merged_table(name, to):
+    """The finished table of a run, if it is there."""
+    path = store.join(to, f"{name}.parquet")
+    fs, p = store.fs_path(path)
+    return path if fs.exists(p) else None
+
+
+def merge(name, folder=None, to="."):
+    """Write <name>.parquet, and for maps <name>.tif, of a finished run into
+    the folder `to`; then remove the run's part files."""
     spec, files, parts = finished_run(name, folder)
-    table = store.join(to, f"{name}.parquet")
     data = sorted(p for p in parts.values() if p.endswith(".parquet"))
-    merged = [f for f in files if os.path.basename(f) == f"{name}.parquet"]
-    if not parts and merged:
-        print(f"The run '{name}' is already merged: {merged[-1]}")
-        return
     if not data:
         raise SystemExit(f"The run '{name}' found no GEDI shots: check its region, "
                          "dates and filter.")
     grid = grids.make_grid(spec["grid"], spec["level"])
     con = store.connect(h3=grid.kind == "h3")
+    table = store.join(to, f"{name}.parquet")
     with tempfile.TemporaryDirectory() as tmp:
+        print(f"Merging {len(data)} files into one table ...", flush=True)
         local = os.path.join(tmp, "table.parquet")
         con.sql(f"COPY (FROM read_parquet({data})) TO '{local}'")
+        rows, = con.sql(f"SELECT count(*) FROM '{local}'").fetchone()
+        expected, = con.sql(f"SELECT count(*) FROM read_parquet({data})").fetchone()
+        if rows != expected:
+            raise SystemExit(f"The merged table has {rows} rows, but the parts have "
+                             f"{expected}. Nothing was removed; please report this.")
+        tifs = geotiffs(con, grid, spec, data, tmp) if spec["tool"] == "aggregate" else {}
         store.put(local, table)
-        print(f"Wrote {table}")
-        if spec["tool"] == "aggregate":
-            for label, tif in geotiffs(con, grid, spec, data, tmp).items():
-                out = store.join(to, f"{name}_{label}.tif" if label else f"{name}.tif")
-                store.put(tif, out)
-                print(f"Wrote {out}")
-    if remove_parts:
-        fs, _ = store.fs_path(folder)
-        fs.rm(list(parts.values()))
+        print(f"Wrote {table} ({rows:,} rows)")
+        for label, tif in tifs.items():
+            out = store.join(to, f"{name}_{label}.tif" if label else f"{name}.tif")
+            store.put(tif, out)
+            print(f"Wrote {out}")
+    # The merged files hold everything: remove the parts and job records.
+    pattern = re.compile(re.escape(name) + r"\.(part|job)-")
+    old = [f for f in files if pattern.match(os.path.basename(f))]
+    fs, _ = store.fs_path(old[0])
+    fs.rm(old)
 
 
 def _egi_unit(con, grid, part):
@@ -181,7 +194,10 @@ def geotiffs(con, grid, spec, parts, tmp):
         units = _h3_units(con, parts)
     labels = [w[0] for w in spec["windows"]] or [None]
     written = {label: [] for label in labels}
-    for unit, unit_parts in sorted(units.items()):
+    print(f"Making the GeoTIFF from {len(units)} pieces ...", flush=True)
+    for k, (unit, unit_parts) in enumerate(sorted(units.items()), start=1):
+        if k % max(1, len(units) // 10) == 0:
+            print(f"  {k}/{len(units)}", flush=True)
         df = _egi_unit(con, grid, unit_parts[0]) if grid.kind == "egi" \
             else _h3_unit(con, grid, unit_parts, unit)
         for label in labels:

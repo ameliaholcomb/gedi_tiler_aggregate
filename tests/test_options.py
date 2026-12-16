@@ -71,6 +71,14 @@ def test_part_and_share():
     assert shares == [store.share(p, 7) for p in pids]
 
 
+def test_job_size():
+    from gtagg import dps
+    plan = {str(p): ["t"] * 4 for p in range(414)}  # CONUS at 2 km
+    assert dps.n_jobs("aggregate", plan) == 23
+    assert dps.n_jobs("aggregate", {"1": ["t"]}) == 1
+    assert dps.n_jobs("sample", {str(p): ["t"] for p in range(20000)}) == dps.MAX_JOBS
+
+
 def test_negative_values():
     assert _args("--region -85,44,-84,45 --name x") == ["--region=-85,44,-84,45", "--name", "x"]
 

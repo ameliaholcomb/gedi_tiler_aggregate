@@ -67,8 +67,3 @@ inputs:
     required: true
     default: '1/1'
     test_value: '1/1'
-  - name: output_folder
-    description: "Dps (the job's own DPS output folder), or an s3:// folder to write to"
-    required: true
-    default: 'dps'
-    test_value: 'dps'

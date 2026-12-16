@@ -2,17 +2,17 @@
 
     gt_aggregate  map statistics of GEDI variables on a grid
     gt_sample     read a raster's values at every GEDI shot
-    gt_merge      turn a finished run of several DPS jobs into one table and map
+    gt_merge      merge the results of DPS jobs that were not submitted with --dps
 
 gt_aggregate and gt_sample take the same options as the DPS job forms
-(gtagg.options.FIELDS). Without --jobs they do the work here; with
---jobs N they submit it as N DPS jobs.
+(gtagg.options.FIELDS). They do the work here, or with --dps as DPS jobs.
 """
 
 import argparse
 import re
 import shlex
 import sys
+import tempfile
 
 import gtagg
 from gtagg import options
@@ -36,41 +36,51 @@ def _args(argv):
 def _tool(tool, doc, argv):
     p = argparse.ArgumentParser(prog=f"gt_{tool}", description=doc)
     for name, default, text in options.FIELDS[tool]:
-        if name in ("part", "output_folder"):
-            continue
-        p.add_argument(f"--{name}", required=default is None, default=default,
-                       help=text + ("" if default is None else f" [{default}]"))
-    p.add_argument("--output_folder",
-                   help="where to write. Here: a folder [a new folder called NAME]. "
-                        "With --jobs: dps, for each job's own DPS output folder, or a "
-                        "folder in my-public-bucket or my-private-bucket [dps]")
+        if name != "part":
+            p.add_argument(f"--{name}", required=default is None, default=default,
+                           help=text + ("" if default is None else f" [{default}]"))
+    p.add_argument("--output_folder", default=".",
+                   help="folder for the finished NAME.parquet and NAME.tif [this one]")
+    p.add_argument("--dps", action="store_true",
+                   help="do the work as DPS jobs instead of here. Run the same command "
+                        "again when the jobs have ended, to get the results")
     p.add_argument("--jobs", type=int, metavar="N",
-                   help="submit the work as N DPS jobs, instead of doing it here")
+                   help="with --dps: the number of jobs [chosen for you: about "
+                        "30 minutes each, at most 100]")
     p.add_argument("--queue", default="maap-dps-worker-8gb", help="DPS queue [%(default)s]")
     p.add_argument("--version", default=gtagg.VERSION,
                    help="version of the DPS algorithm [%(default)s]")
-    p.add_argument("--part", default="1/1", help=argparse.SUPPRESS)  # set by DPS jobs
+    p.add_argument("--part", help=argparse.SUPPRESS)  # set by DPS jobs
     args = p.parse_args(_args(argv))
+    opts = {name: getattr(args, name) for name, _, _ in options.FIELDS[tool] if name != "part"}
 
-    opts = {name: getattr(args, name) for name, _, _ in options.FIELDS[tool]}
-    if args.jobs:
-        from gtagg import dps, store
+    if args.part:
+        # In a DPS job, which keeps what is written to the folder "output".
+        from gtagg import run
+
+        run.job(options.make_spec(tool, opts), options.part(args.part), "output")
+        return
+
+    from gtagg import merge, store
+
+    done = merge.merged_table(opts["name"].strip(), args.output_folder)
+    if done:
+        print(f"This run is already finished: {done}\nUse a new name for a new run.")
+        return
+    if args.dps:
+        from gtagg import dps
 
         # DPS jobs read from S3: name the workspace's bucket folders that way.
-        for key in ("region", "raster", "output_folder"):
+        for key in ("region", "raster"):
             value = opts.get(key)
-            if value and value not in ("dps", "raster") and len(value.split(",")) != 4:
+            if value and value != "raster" and len(value.split(",")) != 4:
                 opts[key] = store.to_s3(value)
-        opts["output_folder"] = opts["output_folder"] or "dps"
-        dps.submit(tool, opts, args.jobs, args.version, args.queue)
+        dps.run_on_dps(tool, opts, args.output_folder, args.version, args.queue, args.jobs)
     else:
         from gtagg import run
 
-        spec = options.make_spec(tool, opts)
-        folder = args.output_folder or spec["name"]
-        if folder == "dps":
-            folder = "output"  # in a DPS job: the folder that DPS keeps
-        run.job(spec, options.part(args.part), folder)
+        with tempfile.TemporaryDirectory() as tmp:
+            run.job(options.make_spec(tool, opts), (1, 1), tmp, to=args.output_folder)
 
 
 def gt_aggregate(argv=None):
@@ -84,16 +94,13 @@ def gt_sample(argv=None):
 
 
 def gt_merge(argv=None):
-    """Turn a finished run of several DPS jobs into one table (NAME.parquet)
-    and, for maps, one GeoTIFF (NAME.tif)."""
-    from gtagg import merge, store
+    """Merge the finished DPS jobs of a run into one table (NAME.parquet) and,
+    for maps, one GeoTIFF (NAME.tif). Only needed for jobs submitted by hand
+    as parts (1/3, 2/3, 3/3): with --dps, running the command again does this."""
+    from gtagg import merge
 
     p = argparse.ArgumentParser(prog="gt_merge", description=gt_merge.__doc__)
     p.add_argument("--name", required=True, help="the name of the run")
-    p.add_argument("--output_folder",
-                   help="the run's output folder, if it was given one [its DPS output folders]")
-    p.add_argument("--to", help="folder to write the merged files to [the run's output "
-                                "folder, or here for a run in DPS output]")
+    p.add_argument("--output_folder", default=".", help="folder for the merged files [this one]")
     args = p.parse_args(_args(argv))
-    folder = store.to_s3(args.output_folder, for_jobs=False) if args.output_folder else None
-    merge.merge(args.name, folder, to=args.to or folder or ".")
+    merge.merge(args.name, to=args.output_folder)

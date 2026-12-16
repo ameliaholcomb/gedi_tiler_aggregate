@@ -14,12 +14,12 @@ Both are DPS algorithms, version `v1.0`. There are two ways to run them:
 - **A small area: one job from the MAAP Jobs UI.** Nothing to install. See
   [One job](#one-job-from-the-jobs-ui).
 - **A large area: many jobs at once, from a workspace.** One command splits the
-  work over as many jobs as you ask for. See
+  work over many jobs and puts their results together. See
   [Many jobs](#many-jobs-for-large-areas).
 
 **How large is large?** One job takes roughly one minute for each 1°×1° square
 of land. A 10°×10° region is about 100 squares, so about two hours as one job,
-or ten minutes as 20 jobs.
+or about half an hour when split over many jobs.
 
 ## One job, from the Jobs UI
 
@@ -45,7 +45,6 @@ or ten minutes as 20 jobs.
 | `time_step` | `none` makes one map. `1 year`, `6 months`, `1 month` and so on make one map for each period between `start_date` and `end_date`. | `1 year` |
 | `filter` | `none`, or an extra condition on the database's columns. | `sensitivity_l2a > 0.98` |
 | `part` | Leave at `1/1`. (It is how a large run is split: `3/20` is the third of 20 jobs.) | `1/1` |
-| `output_folder` | Leave at `dps`. See [Where results go](#where-results-go). | `dps` |
 
 ### The form: gedi-tiler-sample
 
@@ -57,7 +56,7 @@ or ten minutes as 20 jobs.
 | `column_names` | Names for the raster's bands in the table, one per band, separated by commas. `none` uses the names stored in the raster. | `disturbance_year` |
 | `window` | `none`, or statistics of the pixels *around* each shot: a statistic (`sum`, `mean`, `median`, `mode`, `std`, `min`, `max`, `count`, `range`), then an odd window size. `mode_3x3` is the most common value in the 3×3 pixels centred on the shot. | `mode_3x3, mean_5x5` |
 | `variables` | GEDI variables to add to the table, written as for gedi-tiler-aggregate. `none` for just the raster values. | `rh98, agbd_l4a` |
-| `quality_filter`, `start_date`, `end_date`, `filter`, `part`, `output_folder` | As for gedi-tiler-aggregate. | |
+| `quality_filter`, `start_date`, `end_date`, `filter`, `part` | As for gedi-tiler-aggregate. | |
 
 **Where do I put my files?** A job can only read files that are on S3. Copy
 your raster or region file into the `my-public-bucket` folder of your
@@ -77,60 +76,53 @@ pip install -e .
 ```
 
 The commands `gt_aggregate` and `gt_sample` take the same options as the
-forms above, plus `--jobs`, the number of jobs to split the work over.
+forms above. Adding `--dps` runs the work as DPS jobs.
 (`notebooks/quickstart.ipynb` has these steps as a notebook.)
 
-**1. Submit.** Mean RH98 at 1 km over a region file, as 20 jobs:
+**1. Start the run.** Mean RH98 at 1 km over a region file:
 
 ```bash
 gt_aggregate --name rh98_conus --region ~/my-public-bucket/conus.gpkg \
-    --variables rh98 --statistics mean --grid 1km --jobs 20
+    --variables rh98 --statistics mean --grid 1km --dps
 ```
 
-It checks your options, submits the jobs, and prints a link to watch them on
-the MAAP console.
+It checks your options, splits the work into jobs of about 30 minutes each
+(at most 100 jobs), submits them, and prints a link to watch them on the MAAP
+console.
 
-**2. When the jobs have ended, run the very same command again.** It
-resubmits any job that failed, and nothing else. Repeat until it says that
-all jobs have finished.
+**2. When the jobs have ended, run the very same command again.** What it
+does depends on how the jobs went:
 
-**3. Merge** the jobs' results into one map and one table:
+- If some jobs **failed**, it submits those again, and nothing else. Run the
+  command again when they have ended.
+- If all jobs **finished**, it merges their results into one map and one
+  table, `rh98_conus.tif` and `rh98_conus.parquet`, in the folder you are in.
+  It prints its progress as it goes; a large run takes a few minutes to merge.
+  The jobs' own pieces of the results are then removed, as the merged files
+  hold everything.
+- If jobs are **still running**, it tells you so and changes nothing.
 
-```bash
-gt_merge --name rh98_conus
-```
+Once the merged files exist the run is complete, and the command only tells
+you where they are.
 
-This writes `rh98_conus.tif` and `rh98_conus.parquet` to the folder you are in.
+To put the merged files somewhere else, add `--output_folder`, for example
+`--output_folder ~/my-public-bucket/maps`.
 
 Sampling a raster works the same way:
 
 ```bash
 gt_sample --name jrc_congo --raster ~/my-public-bucket/jrc_tiles \
-    --column_names disturbance_year --window mode_3x3 --variables rh98 --jobs 10
-gt_merge --name jrc_congo
+    --column_names disturbance_year --window mode_3x3 --variables rh98 --dps
 ```
 
-Without `--jobs`, both commands do the work in your workspace instead, and
-write the results to a new folder named after the run. That is handy for
-trying your options on a small area first.
+**Trying it first.** Without `--dps`, both commands do the work in your
+workspace and write the same two files. That is handy for checking your
+options on a small area before starting a large run.
 
-### Where results go
-
-With `--jobs`, you choose between two places. The default is `dps`.
-
-| | `--output_folder dps` (default) | `--output_folder ~/my-public-bucket/my_run` |
-|---|---|---|
-| Where the files are | In each job's own DPS output folder, like any other DPS job | All together in the folder you name |
-| The Jobs UI shows each job's output | Yes | No |
-| If a job fails | The job is redone from its start | The job carries on from where it stopped |
-| Merging | `gt_merge --name NAME` | `gt_merge --name NAME --output_folder ~/my-public-bucket/my_run` |
-
-Choose a folder of your own for very large runs, where redoing a whole job
-would cost hours. The folder must be in `my-public-bucket` or
-`my-private-bucket`. Otherwise the default is simplest.
-
-A run submitted from the Jobs UI as a single job needs no merging: the job
-writes the finished `NAME.tif` and `NAME.parquet` itself.
+**Where the jobs write.** Each job writes to its own DPS output folder, like
+any DPS job. A job submitted from the Jobs UI as a single job (`part` = `1/1`)
+writes the finished `NAME.tif` and `NAME.parquet` there itself, so there is
+nothing to merge.
 
 ## What you get
 
@@ -195,6 +187,8 @@ So a map of `rh98, agbd_l4a` together uses slightly fewer shots than a map of
   the DPS forms (`dps/*.yml`), the scripts DPS runs (`dps/*.sh`) and the
   commands are checked against it by the tests. `gtagg/grids.py` explains how
   the work is split.
+- **Jobs submitted by hand in parts** (`part` = `1/3`, `2/3`, `3/3` from the
+  Jobs UI) are merged with `gt_merge --name NAME`.
 - **Releasing a new version.** After changing the code: set `VERSION` in
   `gtagg/__init__.py` and `algorithm_version` in both `dps/*.yml` files,
   commit, then register each algorithm, for example with

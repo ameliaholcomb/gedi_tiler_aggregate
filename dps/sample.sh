@@ -19,5 +19,4 @@ conda run --live-stream -n gtagg gt_sample \
     --start_date="${8}" \
     --end_date="${9}" \
     --filter="${10}" \
-    --part="${11}" \
-    --output_folder="${12}"
+    --part="${11}"

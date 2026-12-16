@@ -1,15 +1,13 @@
 """Where a run's files go, and how they are named.
 
-A run writes, to one folder:
+Each job writes, to its own folder:
     <name>.part-<partition>.parquet   the results of one partition of the work
     <name>.part-<partition>.empty     instead, for a partition with no shots
-    <name>.job-<i>-of-<n>.json        written by job i of n when it has finished
-and, once merged:
-    <name>.parquet, <name>.tif        the finished table and map
-
-The folder is either one the user names, or each job's own DPS output
-folder: <user>/dps_output/<algorithm>/<version>/<date and time>/. In DPS
-output, a run's files are spread over its jobs' folders, and found by name.
+    <name>.job-<i>-of-<n>.json        when it has finished: what it did
+A DPS job's folder is its DPS output folder,
+<user>/dps_output/<algorithm>/<version>/<date and time>/, so a run's files
+are spread over its jobs' folders, and found by the run's name. Merging
+them gives <name>.parquet and <name>.tif, and removes them.
 """
 
 import json
@@ -35,9 +33,8 @@ def username():
     return call_maap_api(maap().profile.account_info)["username"]
 
 
-def to_s3(path, for_jobs=True):
-    """The s3:// address of a path in the workspace's bucket folders. Other
-    local paths stop with a message if DPS jobs need them, else stay as they are."""
+def to_s3(path):
+    """The s3:// address of a path in the workspace's bucket folders."""
     if path.startswith("s3://"):
         return path
     full = os.path.abspath(os.path.expanduser(path))
@@ -46,8 +43,6 @@ def to_s3(path, for_jobs=True):
         mount = os.path.join(home, mount)
         if full == mount or full.startswith(mount + "/"):
             return f"{BUCKET}/{prefix.format(username())}{full[len(mount):]}"
-    if not for_jobs:
-        return path
     raise SystemExit(f"DPS jobs can't read {path}: it is on this workspace's own disk. "
                      "Copy it into my-public-bucket and give that path.")
 

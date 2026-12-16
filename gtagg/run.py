@@ -132,22 +132,22 @@ def prepare(spec, tmp):
     return con, grid, columns, region, plan.make_plan(con, grid, region), raster
 
 
-def job(spec, part=(1, 1), folder="output", threads=None):
+def job(spec, part=(1, 1), folder="output", to=None):
     """Compute job `part` = (i, n) of a run, writing to `folder`. A run of a
-    single job (1, 1) also merges its results into the finished files."""
+    single job (1, 1) also merges its results into the finished files, in
+    the folder `to` [the same one]."""
     i, n = part
     name = spec["name"]
     compute = {"aggregate": aggregate_partition, "sample": sample_partition}[spec["tool"]]
     with tempfile.TemporaryDirectory() as tmp:
         con, grid, columns, region, partitions, raster = prepare(spec, tmp)
-        if threads:
-            con.sql(f"SET threads = {threads}")
         files = store.run_files(name, folder)
         store.check_same_run(name, store.jobs(name, files), spec)
         mine = [p for p in partitions if store.share(p, n) == i]
         done = store.parts(name, files)
         todo = [p for p in mine if p not in done]
-        print(f"Job {i} of {n}: {len(mine)} of the run's {len(partitions)} partitions"
+        print((f"Job {i} of {n}: " if n > 1 else "")
+              + f"{len(mine)} of the run's {len(partitions)} partitions of work"
               + (f", {len(mine) - len(todo)} already finished" if len(todo) < len(mine) else ""),
               flush=True)
         for k, pid in enumerate(todo):
@@ -170,4 +170,4 @@ def job(spec, part=(1, 1), folder="output", threads=None):
     store.put_json({"id": spec["id"], "spec": spec, "partitions": mine},
                    store.join(folder, store.job_file(name, i, n)))
     if n == 1:
-        merge.merge(name, folder, to=folder, remove_parts=True)
+        merge.merge(name, folder, to=to or folder)
