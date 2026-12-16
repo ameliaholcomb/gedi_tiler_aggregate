@@ -58,7 +58,7 @@ def run_on_dps(tool, opts, to, version, queue, jobs=None):
                                                      len(partitions))
     todo = [i for i in range(1, n + 1) if (i, n) not in finished]
     if not todo:
-        print(f"All {n} jobs of '{name}' have finished.")
+        print(f"All jobs of '{name}' have finished ({n}).")
         merge.merge(name, to=to)
         return
 
@@ -66,12 +66,12 @@ def run_on_dps(tool, opts, to, version, queue, jobs=None):
     generation, active = submissions(maap, name)
     tag = f"{name}_{generation}"
     if active:
-        print(f"{n - len(todo)} of {n} jobs of '{name}' have finished, and {active} are "
-              f"still waiting or running.\nWatch them at {CONSOLE}/{tag}\n"
+        print(f"Jobs of '{name}': {n - len(todo)} of {n} finished, {active} still waiting "
+              f"or running.\nWatch them at {CONSOLE}/{tag}\n"
               "Run this same command again when they have ended.")
         return
     if generation:
-        print(f"{len(todo)} of {n} jobs of '{name}' did not finish; submitting them again.")
+        print(f"Jobs of '{name}' did not finish ({len(todo)} of {n}); submitting them again.")
     tag = f"{name}_{generation + 1}"
     for k, i in enumerate(todo, start=1):
         job = call_maap_api(
@@ -84,7 +84,7 @@ def run_on_dps(tool, opts, to, version, queue, jobs=None):
         if k % 10 == 0 and k < len(todo):
             print(f"Submitted {k} of {len(todo)} jobs ...", flush=True)
     where = "this folder" if to == "." else to
-    print(f"Submitted {len(todo)} jobs for {len(partitions)} partitions of work.\n"
+    print(f"Jobs submitted: {len(todo)}.\n"
           f"Watch them at {CONSOLE}/{tag}\n"
           "When they have ended, run this same command again. It resubmits any job that "
           f"failed; when all have finished, it merges their results into {where}.")
