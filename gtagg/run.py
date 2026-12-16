@@ -92,7 +92,7 @@ def from_img_partition(con, spec, grid, pid, tiles, columns, region_wkt, out):
     df = con.sql(shots_sql(spec, grid, pid, tiles, columns, region_wkt, select)).df()
     img = spec["image"]
     with sample.raster_env(), rasterio.open(img["path"]) as src:
-        bands = img["bands"] if img["bands"] is not None else list(range(src.count))
+        bands = img["bands"] if img["bands"] is not None else list(range(sample.band_count(src)))
         names = sample.band_names(img["path"], src, bands, img["band_names"])
         windows = sample.parse_window_specs(img["window"])
         values = sample.sample(src, df.lon_lowestmode.values, df.lat_lowestmode.values,

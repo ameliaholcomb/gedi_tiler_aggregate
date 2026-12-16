@@ -9,11 +9,14 @@ rather than propagating them.
 
 import os
 import re
+import subprocess
 import warnings
 
 import boto3
+import fsspec
 import numpy as np
 import rasterio
+from rasterio.enums import ColorInterp
 from rasterio.session import AWSSession
 from rasterio.windows import Window
 from pyproj import Transformer
@@ -42,15 +45,56 @@ def raster_env():
     return rasterio.Env(session=AWSSession(boto3.Session()), GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR")
 
 
+def find_images(args):
+    """The rasters that -i names: files, 'wildcards*.tif', or directories of .tif files."""
+    if len(args) == 1 and "*" not in args[0] and not _is_dir(args[0]):
+        return args  # anything GDAL opens
+    out = []
+    for arg in args:
+        fs, p = fsspec.core.url_to_fs(arg)
+        found = fs.glob(p.rstrip("/") + "/*.tif") if _is_dir(arg) else fs.glob(p)
+        if not found:
+            raise SystemExit(f"No rasters match {arg}")
+        out += [fs.unstrip_protocol(f).removeprefix("file://") for f in found]
+    return sorted(set(out))
+
+
+def _is_dir(path):
+    fs, p = fsspec.core.url_to_fs(path)
+    return fs.isdir(p)
+
+
+def build_mosaic(images, vrt):
+    """Write a VRT mosaicking the images, which must share a CRS and bands.
+
+    Gaps between images are NoData: where the images declare no NoData value
+    of their own, GDAL would read gaps as 0, so an alpha band marks them.
+    """
+    with raster_env(), rasterio.open(images[0]) as src:
+        alpha = [] if src.nodata is not None else ["-addalpha"]
+    creds = AWSSession(boto3.Session()).get_credential_options()
+    subprocess.run(
+        ["gdalbuildvrt", "-q", "-strict", *alpha, vrt,
+         *(i.replace("s3://", "/vsis3/", 1) for i in images)],
+        check=True, env={**os.environ, **creds},
+    )
+
+
+def band_count(src):
+    """The raster's number of bands, not counting alpha (a mask, not data)."""
+    return sum(c != ColorInterp.alpha for c in src.colorinterp)
+
+
 def band_names(image, src, bands, names=None):
     """Column names of all the raster's bands, as GEDI-H3 names them: the
     band descriptions, else {image name}_bN; then `names`, if given, for
     the selected `bands`."""
-    if all(src.descriptions):
-        out = list(src.descriptions)
+    n = band_count(src)
+    if all(src.descriptions[:n]):
+        out = list(src.descriptions[:n])
     else:
         prefix = re.sub(r"\s+", "_", os.path.splitext(os.path.basename(image.rstrip("/")))[0])
-        out = [f"{prefix}_b{i}" for i in range(src.count)]
+        out = [f"{prefix}_b{i}" for i in range(n)]
     if names:
         if len(names) != len(bands):
             raise ValueError(f"{len(names)} band names for {len(bands)} bands")
@@ -115,11 +159,15 @@ def sample(src, lon, lat, bands, names, window_ops, fillna=None, chunk=200_000):
     pad = max([w["size"] // 2 for w in window_ops], default=0)
     r0, r1 = row[inside].min() - pad, row[inside].max() + pad + 1
     c0, c1 = col[inside].min() - pad, col[inside].max() + pad + 1
+    # The part of that on the raster; the rest stays NaN.
+    top, bottom = max(r0, 0), min(r1, src.height)
+    left, right = max(c0, 0), min(c1, src.width)
     needed = sorted(set(bands) | {w["band"] for w in window_ops})
-    data = src.read(
+    data = np.full((len(needed), r1 - r0, c1 - c0), np.nan)
+    data[:, top - r0:bottom - r0, left - c0:right - c0] = src.read(
         [b + 1 for b in needed],
-        window=Window(c0, r0, c1 - c0, r1 - r0),
-        boundless=True, masked=True, out_dtype="float64",
+        window=Window(left, top, right - left, bottom - top),
+        masked=True, out_dtype="float64",
     ).filled(np.nan)
     if fillna is not None:
         data[np.isnan(data)] = fillna

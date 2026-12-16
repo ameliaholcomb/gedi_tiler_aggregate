@@ -13,7 +13,9 @@ and exits at once when there are none.
 """
 
 import argparse
+import os
 import shlex
+import tempfile
 
 DATABASE = "s3://maap-ops-workspace/shared/ameliah/tiled_gedi_v3"
 
@@ -65,11 +67,13 @@ def _base_spec(args, tool):
     }
 
 
-def _plan_and_run(args, spec):
+def _plan_and_run(args, spec, mosaic=None):
     from gtagg import dps, plan, run, store
 
     region = plan.read_region(args.region) if args.region else None
     partitions = plan.make_plan(spec, region)
+    if mosaic:
+        store.put(mosaic, spec["image"]["path"])
     if args.plan_only:
         return
     todo = sorted(set(partitions) - store.done_partitions(spec["output"]))
@@ -122,11 +126,13 @@ def gt_aggregate(argv=None):
 
 def gt_from_img(argv=None):
     """Sample raster values at GEDI shots (GEDI-H3's gh3_from_img)."""
-    from gtagg import sample
+    from gtagg import sample, store
 
     p = argparse.ArgumentParser(prog="gt_from_img", description=gt_from_img.__doc__)
     _shot_args(p)
-    p.add_argument("-i", "--image", required=True, help="raster file or VRT, local or s3://")
+    p.add_argument("-i", "--image", required=True, nargs="+",
+                   help="raster, or tiles to mosaic: several files, a quoted wildcard, or "
+                        "a directory of .tif; local or s3:// (s3:// for --dps)")
     p.add_argument("-B", "--bands", nargs="+", type=int, help="0-based bands [default: all]")
     p.add_argument("-b", "--band-names", dest="band_names", nargs="+",
                    help="names for the selected bands' columns")
@@ -142,13 +148,24 @@ def gt_from_img(argv=None):
     spec = _base_spec(args, "from_img")
     # Partition on the database's h3_03 cells, the cheapest to filter on.
     spec["grid"], spec["level"] = "h3", 3
+    images = sample.find_images(args.image)
+    if args.dps and not all(i.startswith("s3://") for i in images):
+        p.error("DPS jobs need the image on S3 (-i s3://...)")
+    mosaic = len(images) > 1
     spec["image"] = {
-        "path": args.image, "bands": args.bands, "band_names": args.band_names,
+        "path": store.join(spec["output"], "image.vrt") if mosaic else images[0],
+        "bands": args.bands, "band_names": args.band_names,
         "window": args.window, "fillna": args.fillna, "dropna": args.dropna, "geo": args.geo,
     }
-    if args.region is None:
-        args.region = _image_bbox(args.image)
-    _plan_and_run(args, spec)
+    if mosaic:
+        spec["image"]["sources"] = images
+    with tempfile.TemporaryDirectory() as tmp:
+        local = os.path.join(tmp, "image.vrt") if mosaic else images[0]
+        if mosaic:
+            sample.build_mosaic(images, local)
+        if args.region is None:
+            args.region = _image_bbox(local)
+        _plan_and_run(args, spec, mosaic=local if mosaic else None)
 
 
 def _image_bbox(image):

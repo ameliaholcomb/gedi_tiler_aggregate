@@ -22,26 +22,74 @@ pip install -e .
 Install rasterio from conda-forge (environment.yml does): the pip wheel
 bundles its own GDAL/PROJ, which clash with DuckDB's spatial extension.
 
-## Quick start
+## Running on DPS
+
+You plan and submit from a MAAP workspace (ADE) terminal or notebook; the jobs
+run the registered algorithm `gedi-tiler-aggregate`, so you don't need to
+register or build anything yourself.
+
+**1. Submit.** Add `--dps N` to `gt_aggregate` or `gt_from_img`, and write to a
+directory on S3. This makes mean and 95th percentile RH98 on the 1 km EGI grid
+(the GEDI L4B grid), quality filtered, as 20 jobs:
 
 ```bash
-# Mean and 95th percentile RH98 on the 1 km EGI grid (as GEDI L4B), quality filtered,
-# as 20 DPS jobs
 gt_aggregate -o s3://maap-ops-workspace/USERNAME/rh98_conus \
     -egi 6 -l rh98=rh_l2a[99] -a "['mean','p95']" -y -r conus.gpkg --dps 20
-# -> Follow them at https://console.maap-project.org/batches/gt_rh98_conus_1
-
-# When the batch ends, run the same command again. It resubmits any partitions
-# that failed (as batch gt_rh98_conus_2), or says that all are finished.
-
-# Then make GeoTIFFs
-gt_rasterize s3://maap-ops-workspace/USERNAME/rh98_conus -o rh98_tifs/ --merge
 ```
 
-Without `--dps`, `gt_aggregate` computes everything in your workspace, which
-is fine for regions up to a few hundred tiles. See
-`notebooks/quickstart.ipynb` for all the tools, and `<command> -h` for every
-option.
+`s3://maap-ops-workspace/USERNAME/` is the `my-private-bucket` folder of your
+workspace, and `s3://maap-ops-workspace/shared/USERNAME/` is `my-public-bucket`.
+The region file can be local: it is copied into the dataset.
+
+**2. Follow the batch** on the MAAP console, at the link the command prints:
+`https://console.maap-project.org/batches/gt_rh98_conus_1`.
+
+**3. When the batch ends, run the same command again.** If any partitions are
+unfinished, because a job failed or was cancelled, it submits only those, as
+batch `gt_rh98_conus_2`. Otherwise it says that all are finished. Wait for the
+batch to end first: partitions still running count as unfinished.
+
+**4. Use the results.** `<dataset>/parts/*.parquet` is readable as it is, with
+DuckDB, geopandas or QGIS. Optionally, in your workspace:
+
+```bash
+gt_rasterize s3://maap-ops-workspace/USERNAME/rh98_conus -o rh98_tifs/ --merge  # GeoTIFF
+gt_merge s3://maap-ops-workspace/USERNAME/rh98_conus -o rh98.parquet            # one file
+```
+
+**Sampling a raster** works the same way. The raster must be on S3 too, and
+can be several tiles: a directory, a quoted wildcard, or a list of files.
+
+```bash
+# Year of forest degradation (JRC TMF), and its 3x3 pixel mode, at every quality shot
+gt_from_img -o s3://maap-ops-workspace/USERNAME/jrc_congo \
+    -i s3://maap-ops-workspace/shared/USERNAME/jrc_tiles/ \
+    -b degradation_year -B 0 -w 033 -y -g --dps 10
+```
+
+**How many jobs?** Choose for wall time, not memory. Each job computes one
+partition (~160 km) at a time, in a few GB, so the default 8 GB queue is enough
+for any region. `--plan_only` prints the number of partitions without running
+anything. For scale: CONUS mean RH98 at 2 km (EGI level 7, quality filtered) is
+414 partitions and 1.2 billion shots, and took 46 minutes as 20 jobs.
+
+| DPS option | |
+|---|---|
+| `--dps N` | Number of jobs |
+| `--batch NAME` | Batch name, instead of `gt_<dataset directory>`; a generation number is always added |
+| `--queue` | DPS queue [`maap-dps-worker-8gb`] |
+| `--algo_version` | Registered algorithm version [the latest tested one] |
+
+**If jobs fail**, open one from the batch page to read its log, or compute the
+unfinished partitions in your workspace, where errors print directly:
+`gt_run s3://maap-ops-workspace/USERNAME/rh98_conus`.
+
+## Running in your workspace
+
+Leave out `--dps`, and the same commands compute everything where you are,
+which is fine for regions up to a few hundred 1° tiles. `-o` can then be a local
+directory. `notebooks/quickstart.ipynb` goes through all the tools, and
+`<command> -h` lists every option.
 
 | Command | GEDI-H3 | What it does |
 |---|---|---|
@@ -71,16 +119,6 @@ The finished dataset is already usable: a directory of GeoParquet files
 that DuckDB, geopandas or QGIS read directly. After it, optionally:
 `gt_rasterize` for GeoTIFFs, or `gt_merge` for a single GeoParquet file.
 
-**How many jobs?** Memory doesn't depend on the number of jobs: each job
-computes one partition at a time, reading only that partition's 1–6 database
-tiles, in a few GB. Choose N for wall time. `--plan_only` prints the
-partition count before anything runs.
-
-For scale: CONUS mean RH98 at 2 km (EGI level 7, quality filtered) is 414
-partitions over 941 tiles and 1.2 billion shots. As 20 jobs on the 8 GB
-queue (about 2 minutes per partition), it finished in 46 minutes;
-`gt_rasterize --merge` then took 2 minutes.
-
 ## Options
 
 - **Variables (`-l`)** are database columns or `name=SQL`, e.g.
@@ -98,6 +136,10 @@ queue (about 2 minutes per partition), it finished in 46 minutes;
 - **Query (`-q`)** is a SQL condition, e.g. `-q "sensitivity_l2a > 0.98"`.
 - **Region (`-r`)**: a vector file in any CRS, or a box `-r=W,S,E,N` (with
   `=`, since the box starts with a minus sign).
+- **Image (`-i`, `gt_from_img`)**: one raster in any CRS, or tiles to mosaic,
+  which must share a CRS. Their mosaic is saved as `<dataset>/image.vrt`, so
+  keep the tiles where they are until the dataset is finished. Where tiles
+  overlap, the last one by name wins; shots in gaps between tiles get NaN.
 - **Time**: `-t0`/`-t1` as in GEDI-H3 (from the start of `-t0` to the first
   instant of `-t1`); time series with `-ti 1 -tu years`.
 
@@ -137,15 +179,16 @@ queue (about 2 minutes per partition), it finished in 46 minutes;
   regions, `gh3_extract`, `gh3_from_polygon`, and custom Python aggregation
   functions are not supported.
 
-## DPS
+## Registering a new DPS version
 
-The algorithm `gedi-tiler-aggregate` (`dps/algorithm_config.yml`) takes a
-dataset, a batch tag and a job index; each submission's split is saved to
-`<dataset>/_jobs/<tag>.json`. The build installs `environment.yml`, this
-package, and DuckDB's h3 extension. Datasets for DPS must be on S3. Register
-a new version with MAAP's algorithm registration (e.g. `commit_and_run.py
-dps/algorithm_config.yml`), then make it the default `--algo_version` in
-`gtagg/cli.py` (currently `deploy-Od52t9Ax`).
+Only needed after changing this package's code. The algorithm
+(`dps/algorithm_config.yml`) takes a dataset, a batch tag and a job index; each
+submission's split is saved to `<dataset>/_jobs/<tag>.json`. The build installs
+`environment.yml`, this package, and DuckDB's h3 extension.
+
+Commit, register the new version with MAAP (e.g. `commit_and_run.py
+dps/algorithm_config.yml`), test it with `--algo_version NEW_VERSION`, then make
+it the default in `gtagg/cli.py` and `dps/algorithm_config.yml`.
 
 ## Tests
 
@@ -154,3 +197,4 @@ pytest tests
 ```
 `tests/test_grids.py` checks the SQL EGI hashes against a numpy port of
 GEDI-H3's algorithm, including points on pixel and tile edges.
+`tests/test_sample.py` checks raster sampling, including mosaics of tiles.
