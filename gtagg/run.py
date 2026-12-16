@@ -124,7 +124,7 @@ def run(dataset, partitions=None, threads=None):
         return
     print(f"{len(todo)} partitions to compute", flush=True)
 
-    con = store.connect(spec["database"], threads=threads)
+    con = store.connect(spec["database"], threads=threads, h3=grid.kind == "h3")
     columns = {r[0] for r in con.sql("DESCRIBE gedi_dl.data").fetchall()}
     compute = {"aggregate": aggregate_partition, "from_img": from_img_partition}[spec["tool"]]
     for i, pid in enumerate(todo):

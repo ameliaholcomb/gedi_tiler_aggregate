@@ -120,8 +120,9 @@ def rasterize(dataset, output, columns=None, merge=False, compress="LZW"):
               "their areas will be empty")
     con = ducky.init_duckdb(temp_dir="/tmp/duckdb")
     con.sql("SET enable_progress_bar = false")
-    con.install_extension("h3", repository="community")
-    con.load_extension("h3")
+    if grid.kind == "h3":
+        con.install_extension("h3", repository="community")
+        con.load_extension("h3")
     if columns is None:
         columns = list(agg_columns({v: v for v in spec["variables"]}, spec["aggregate"]))
         columns.append("shot_count")

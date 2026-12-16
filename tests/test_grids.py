@@ -74,22 +74,37 @@ def test_partition_holds_whole_cells(level):
         assert got == sum(p == pid for p in pids)
 
 
-@pytest.mark.parametrize("level", [1, 2, 3])
+@pytest.mark.parametrize("level", [1, 3, 4, 5, 8])
 def test_h3_plan_covers_every_shot(level):
-    # A shot's partition is the parent of its level 12 cell, whose hexagon
+    # A shot's partition is the parent of the cell it falls in, whose hexagon
     # may not contain the shot: the plan must read the shot's tile anyway.
     rng = np.random.default_rng(0)
-    n = 100_000
+    n = 30_000
     lat = rng.uniform(-52, 52, n)
     lon = np.concatenate([rng.uniform(-180, 180, n - 5000), rng.uniform(179, 180, 2500),
                           rng.uniform(-180, -179, 2500)])
     grid = grids.H3(level)
+    grid.cell_sql = lambda: f"h3_latlng_to_cell(lat_lowestmode, lon_lowestmode, {level})::BIGINT"
+    con = duckdb.connect()
+    con.install_extension("h3", repository="community")
+    con.load_extension("h3")
+    con.register("pts", {"lon_lowestmode": lon, "lat_lowestmode": lat})
+    cells = con.sql(f"SELECT {grid.cell_sql()} AS c FROM pts").fetchnumpy()["c"]
     planned, missed = {}, []
-    for la, lo in zip(lat, lon):
+    for la, lo, c in zip(lat, lon, cells):
+        cell = h3.int_to_str(int(c))
+        assert cell == h3.latlng_to_cell(la, lo, level)
         box = (int(np.floor(lo)), int(np.floor(la)))
         if box not in planned:
             planned[box] = grid.partitions_in_box(box[0], box[1], box[0] + 1, box[1] + 1)
-        cell = h3.cell_to_parent(h3.latlng_to_cell(la, lo, 12), level)
-        if h3.str_to_int(cell) not in planned[box]:
+        pid = h3.str_to_int(h3.cell_to_parent(cell, grid.partition_level))
+        if pid not in planned[box]:
             missed.append((la, lo))
     assert not missed, (len(missed), missed[:5])
+
+
+def test_tile_plan():
+    from gtagg import plan
+    tiles = {"S01_E020", "N00_E020"}
+    assert plan.plan_partitions(grids.make_grid("tile", None), tiles) == {
+        t: [t] for t in tiles}

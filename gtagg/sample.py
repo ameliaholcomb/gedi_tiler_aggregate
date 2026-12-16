@@ -21,6 +21,7 @@ from rasterio.session import AWSSession
 from rasterio.windows import Window
 from pyproj import Transformer
 
+BLOCK = 2048  # pixels: the raster is read in blocks of this size
 WINDOW_OPS = {0: "sum", 1: "mean", 2: "median", 3: "mode", 4: "std",
               5: "min", 6: "max", 7: "count", 8: "range"}
 
@@ -155,35 +156,38 @@ def sample(src, lon, lat, bands, names, window_ops, fillna=None, chunk=200_000):
     if not inside.any():
         return out
 
-    # Read the pixels around the points once, padded for the windows.
+    # Read the raster a block at a time, so memory doesn't grow with the
+    # raster's resolution: only the blocks with points, padded for the windows.
     pad = max([w["size"] // 2 for w in window_ops], default=0)
-    r0, r1 = row[inside].min() - pad, row[inside].max() + pad + 1
-    c0, c1 = col[inside].min() - pad, col[inside].max() + pad + 1
-    # The part of that on the raster; the rest stays NaN.
-    top, bottom = max(r0, 0), min(r1, src.height)
-    left, right = max(c0, 0), min(c1, src.width)
     needed = sorted(set(bands) | {w["band"] for w in window_ops})
-    data = np.full((len(needed), r1 - r0, c1 - c0), np.nan)
-    data[:, top - r0:bottom - r0, left - c0:right - c0] = src.read(
-        [b + 1 for b in needed],
-        window=Window(left, top, right - left, bottom - top),
-        masked=True, out_dtype="float64",
-    ).filled(np.nan)
-    if fillna is not None:
-        data[np.isnan(data)] = fillna
-    layer = {b: data[i] for i, b in enumerate(needed)}
+    inside = np.flatnonzero(inside)
+    block = (row[inside] // BLOCK) * (src.width // BLOCK + 1) + col[inside] // BLOCK
+    for b in np.unique(block):
+        idx = inside[block == b]
+        r0, r1 = row[idx].min() - pad, row[idx].max() + pad + 1
+        c0, c1 = col[idx].min() - pad, col[idx].max() + pad + 1
+        # The part of that on the raster; the rest stays NaN.
+        top, bottom = max(r0, 0), min(r1, src.height)
+        left, right = max(c0, 0), min(c1, src.width)
+        data = np.full((len(needed), r1 - r0, c1 - c0), np.nan)
+        data[:, top - r0:bottom - r0, left - c0:right - c0] = src.read(
+            [b + 1 for b in needed],
+            window=Window(left, top, right - left, bottom - top),
+            masked=True, out_dtype="float64",
+        ).filled(np.nan)
+        if fillna is not None:
+            data[np.isnan(data)] = fillna
+        layer = dict(zip(needed, data))
 
-    idx = np.flatnonzero(inside)
-    rr, cc = row[idx] - r0, col[idx] - c0
-    for b in bands:
-        out[names[b]][idx] = layer[b][rr, cc]
-    for w, n in zip(window_ops, win_names):
-        h = w["size"] // 2
-        offsets = np.arange(-h, h + 1)
-        for s in range(0, len(idx), chunk):
-            r = rr[s:s + chunk, None, None] + offsets[None, :, None]
-            c = cc[s:s + chunk, None, None] + offsets[None, None, :]
-            vals = layer[w["band"]][r, c].reshape(len(r), -1)
-            out[n][idx[s:s + chunk]] = _window_stat(vals, w["op"])
+        rr, cc = row[idx] - r0, col[idx] - c0
+        for band in bands:
+            out[names[band]][idx] = layer[band][rr, cc]
+        for w, n in zip(window_ops, win_names):
+            h = w["size"] // 2
+            offsets = np.arange(-h, h + 1)
+            for s in range(0, len(idx), chunk):
+                r = rr[s:s + chunk, None, None] + offsets[None, :, None]
+                c = cc[s:s + chunk, None, None] + offsets[None, None, :]
+                vals = layer[w["band"]][r, c].reshape(len(r), -1)
+                out[n][idx[s:s + chunk]] = _window_stat(vals, w["op"])
     return out
-

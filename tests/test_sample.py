@@ -83,3 +83,16 @@ def test_find_images(tiles):
     assert sample.find_images(both[:1]) == both[:1]
     with pytest.raises(SystemExit):
         sample.find_images([str(d / "*.vrt")])
+
+
+def test_blocks(tmp_path, monkeypatch):
+    # The same values whether the raster is read whole or in small blocks.
+    a = np.random.default_rng(1).integers(1, 9, (40, 40)).astype("uint8")
+    path = write(tmp_path / "a.tif", a, 10.0, nodata=3)
+    pts = np.random.default_rng(2).integers(0, 40, (2, 500))
+    whole = read(path, *pts, ["031", "053", "037"])
+    monkeypatch.setattr(sample, "BLOCK", 7)
+    for name, values in read(path, *pts, ["031", "053", "037"]).items():
+        np.testing.assert_array_equal(values, whole[name])
+    want = np.where(a == 3, np.nan, a)[pts[1], pts[0]]
+    np.testing.assert_array_equal(whole["a_b0"], want)

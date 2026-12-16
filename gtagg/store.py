@@ -86,15 +86,17 @@ def data_partitions(dataset):
     return {f.removesuffix(".parquet") for f in _parts(dataset) if f.endswith(".parquet")}
 
 
-def connect(database, memory_limit="6GB", threads=None):
-    """DuckDB with the tiled GEDI database attached as `gedi_dl`."""
+def connect(database, memory_limit="6GB", threads=None, h3=False):
+    """DuckDB with the tiled GEDI database attached as `gedi_dl`, and with
+    the H3 extension if asked for."""
     con = ducky.init_duckdb(temp_dir="/tmp/duckdb")
     con.sql("SET enable_progress_bar = false")
     con.sql(f"SET memory_limit = '{memory_limit}'")
     if threads:
         con.sql(f"SET threads = {threads}")
-    con.install_extension("h3", repository="community")
-    con.load_extension("h3")
+    if h3:
+        con.install_extension("h3", repository="community")
+        con.load_extension("h3")
     bucket, prefix = database.removeprefix("s3://").split("/", 1)
     ducky.attach_ducklake(con, bucket, prefix.rstrip("/"), name="gedi_dl")
     return con

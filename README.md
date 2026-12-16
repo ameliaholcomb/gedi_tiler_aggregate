@@ -68,7 +68,7 @@ gt_from_img -o s3://maap-ops-workspace/USERNAME/jrc_congo \
 ```
 
 **How many jobs?** Choose for wall time, not memory. Each job computes one
-partition (~160 km) at a time, in a few GB, so the default 8 GB queue is enough
+partition (a 1° tile, or a ~160 km square or hexagon) at a time, in a few GB, so the default 8 GB queue is enough
 for any region. `--plan_only` prints the number of partitions without running
 anything. For scale: CONUS mean RH98 at 2 km (EGI level 7, quality filtered) is
 414 partitions and 1.2 billion shots, and took 46 minutes as 20 jobs.
@@ -103,12 +103,17 @@ directory. `notebooks/quickstart.ipynb` goes through all the tools, and
 
 `gt_aggregate` and `gt_from_img` first **plan** a dataset directory (local or
 `s3://`): `_spec.json` (the options), `_plan.json` (each partition and
-the database tiles it reads) and `_region.parquet`. A **partition** is a
-coarse cell: EGI level 12 (~160 km) or H3 level 3 (~12,400 km²; shots
-are assigned through their `h3_12` cell, so a few percent near hexagon edges
-differ from the database's `h3_03` column). Every output cell lies in exactly one partition,
-so each partition's statistics (medians and percentiles included) are exact
-without any merge between jobs.
+the database tiles it reads) and `_region.parquet`.
+
+- `gt_from_img` has one **partition** per 1°×1° database tile, which reads just
+  that tile.
+- `gt_aggregate` needs partitions that hold whole output cells, and cells
+  straddle tiles, so its partitions are coarse cells of the output grid: EGI
+  level 12 (~160 km), or H3 level 2 (~87,000 km²) for `-h3`. Each reads the
+  tiles it touches, so a tile is read about 3 times in all. Every output cell lies in exactly one partition, so medians
+  and percentiles are exact, without any merge between jobs.
+
+With `-h3`, a shot counts towards the hexagon it falls in, at the level asked for.
 
 Each partition is then written to `parts/<id>.parquet` (or
 `parts/<id>.empty` when it has no shots). Rerunning the same command skips
@@ -147,7 +152,7 @@ that DuckDB, geopandas or QGIS read directly. After it, optionally:
 ## Outputs
 
 - **gt_aggregate**: per cell, `egiNN` (GEDI-H3's EGI hash) or `h3_NN` (H3
-  index), the partition id (`egi12` / `h3_03`), `time_window` for a time
+  index), the partition id (`egi12` / `h3_02`), `time_window` for a time
   series, the aggregates, `shot_count`, and the cell polygon as `geometry`
   (GeoParquet, lon/lat).
 - **gt_rasterize**: float32 GeoTIFFs, one band per column. EGI is native in
@@ -155,7 +160,7 @@ that DuckDB, geopandas or QGIS read directly. After it, optionally:
   EPSG:4326 grid, with pixels twice the hexagons' mean edge length, each
   taking the hexagon at its centre. Per partition (EGI) or tile (H3), or one
   mosaic per time window with `--merge`.
-- **gt_from_img**: per shot, `shot_number`, `h3_03`, one column per band, one
+- **gt_from_img**: per shot, `shot_number`, `tile_id`, one column per band, one
   per window op (`{band}_{op}_{Z}x{Z}`), and with `-g` its `geometry`.
 
 ## Differences from GEDI-H3

@@ -31,6 +31,8 @@ def database_tiles(con):
 
 def plan_partitions(grid, tile_ids):
     """{partition id: sorted tile ids whose shots may fall in it}."""
+    if grid.kind == "tile":
+        return {tile: [tile] for tile in sorted(tile_ids)}
     plan = {}
     for tile in tile_ids:
         for pid in grid.partitions_in_box(*grids.tile_box(tile)):
