@@ -7,5 +7,10 @@ set -euo pipefail
 #   $3 job      this job's index in that submission
 # Results go straight to the dataset on S3; DPS keeps only the logs.
 
+# Credentials come from the worker's metadata service, asked again for each
+# partition. boto3 tries it once, for 1 s, by default; a blip would fail the job.
+export AWS_METADATA_SERVICE_TIMEOUT=5
+export AWS_METADATA_SERVICE_NUM_ATTEMPTS=10
+
 mkdir -p output
 conda run --live-stream -n gtagg gt_run "$1" --tag "$2" --job "$3"
