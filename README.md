@@ -172,6 +172,11 @@ that DuckDB, geopandas or QGIS read directly. After it, optionally:
 - **Queries are SQL, not pandas** (`-q "a > 1 AND b = 0"`), and variables
   can be SQL expressions, so profile elements like `rh_l2a[99]` need no
   flattened `rh_098` column.
+- **Partitions follow this database, not GEDI-H3's.** GEDI-H3 stores shots
+  by H3 level 3 cell; this database stores them by 1° tile. So `gt_from_img`
+  works tile by tile, `-h3` aggregates use level 2 partitions (and `h3_02`
+  where GEDI-H3 has `h3_03`), and H3 is not used at all unless you ask for
+  `-h3`.
 - **Partitions are derived from the output cell**, so a cell carried
   across a 160 km EGI tile edge (GEDI-H3's float carry) never splits
   between two partitions.
