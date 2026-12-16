@@ -104,8 +104,9 @@ directory. `notebooks/quickstart.ipynb` goes through all the tools, and
 `gt_aggregate` and `gt_from_img` first **plan** a dataset directory (local or
 `s3://`): `_spec.json` (the options), `_plan.json` (each partition and
 the database tiles it reads) and `_region.parquet`. A **partition** is a
-coarse cell: EGI level 12 (~160 km) or H3 level 3 (~12,400 km², the
-database's `h3_03` column). Every output cell lies in exactly one partition,
+coarse cell: EGI level 12 (~160 km) or H3 level 3 (~12,400 km²; shots
+are assigned through their `h3_12` cell, so a few percent near hexagon edges
+differ from the database's `h3_03` column). Every output cell lies in exactly one partition,
 so each partition's statistics (medians and percentiles included) are exact
 without any merge between jobs.
 

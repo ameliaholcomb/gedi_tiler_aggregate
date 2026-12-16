@@ -1,6 +1,7 @@
 """The SQL EGI hashes agree with a numpy reference of GEDI-H3's to_hash."""
 
 import duckdb
+import h3
 import numpy as np
 import pytest
 
@@ -71,3 +72,24 @@ def test_partition_holds_whole_cells(level):
     for pid in sorted(set(pids))[:20]:
         got = con.sql(f"SELECT count(*) FROM cells WHERE {grid.in_partition('c', pid)}").fetchone()[0]
         assert got == sum(p == pid for p in pids)
+
+
+@pytest.mark.parametrize("level", [1, 2, 3])
+def test_h3_plan_covers_every_shot(level):
+    # A shot's partition is the parent of its level 12 cell, whose hexagon
+    # may not contain the shot: the plan must read the shot's tile anyway.
+    rng = np.random.default_rng(0)
+    n = 100_000
+    lat = rng.uniform(-52, 52, n)
+    lon = np.concatenate([rng.uniform(-180, 180, n - 5000), rng.uniform(179, 180, 2500),
+                          rng.uniform(-180, -179, 2500)])
+    grid = grids.H3(level)
+    planned, missed = {}, []
+    for la, lo in zip(lat, lon):
+        box = (int(np.floor(lo)), int(np.floor(la)))
+        if box not in planned:
+            planned[box] = grid.partitions_in_box(box[0], box[1], box[0] + 1, box[1] + 1)
+        cell = h3.cell_to_parent(h3.latlng_to_cell(la, lo, 12), level)
+        if h3.str_to_int(cell) not in planned[box]:
+            missed.append((la, lo))
+    assert not missed, (len(missed), missed[:5])

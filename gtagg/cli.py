@@ -146,7 +146,7 @@ def gt_from_img(argv=None):
 
     sample.parse_window_specs(args.window)  # check it now
     spec = _base_spec(args, "from_img")
-    # Partition on the database's h3_03 cells, the cheapest to filter on.
+    # Any partitions would do: the output is per shot.
     spec["grid"], spec["level"] = "h3", 3
     images = sample.find_images(args.image)
     if args.dps and not all(i.startswith("s3://") for i in images):

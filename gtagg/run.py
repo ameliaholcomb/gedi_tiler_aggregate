@@ -26,7 +26,8 @@ def _region_clip(region, tiles):
     box = grids.tiles_union(tiles)
     if region.covers(box):
         return None
-    return shapely.to_wkt(region.intersection(box))
+    # At full precision: the default rounds to 6 decimals, ~0.1 m.
+    return shapely.to_wkt(region.intersection(box), rounding_precision=-1)
 
 
 def shots_sql(spec, grid, pid, tiles, columns, region_wkt, select):

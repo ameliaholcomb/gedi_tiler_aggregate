@@ -14,7 +14,7 @@ EGI (EASE Grid Index) is GEDI-H3's square grid on EASE-Grid 2.0
 `egiNN`), and partitions are level 12 (~160 km) cells.
 
 H3 cell ids are the standard H3 indexes (column `h3_NN`). Partitions are
-level 3 cells (~12,400 km^2), which the database stores as `h3_03`, or the
+level 3 cells (~12,400 km^2; the parents of shots' `h3_12` cells), or the
 target level itself when coarser than 3.
 """
 
@@ -187,15 +187,16 @@ class H3:
         return f"h3_cell_to_parent({cell}, {self.partition_level}) = {pid}"
 
     def partitions_in_box(self, west, south, east, north):
-        # Pad the box: H3 treats polygon edges as straight in lon/lat,
-        # its cells' edges are not quite, and an extra partition costs little.
-        pad = 0.05
-        box = h3.LatLngPoly([
-            (south - pad, west - pad), (south - pad, east + pad),
-            (north + pad, east + pad), (north + pad, west - pad),
-        ])
-        cells = h3.h3shape_to_cells_experimental(box, self.partition_level, contain="overlap")
-        return {h3.str_to_int(c) for c in cells}
+        # The partitions at points over the box, 5% of an edge length apart.
+        # (H3's own polygon search misses cells that cross 180 degrees.)
+        # Pad the box: a partition holds the cells descended from it, which
+        # spill up to ~16% of an edge length outside its hexagon.
+        edge = h3.average_hexagon_edge_length(self.partition_level, "m") / 111_320
+        edge_lon = edge / math.cos(math.radians(max(abs(south), abs(north))))
+        lats = np.arange(south - 0.25 * edge, north + 0.3 * edge, 0.05 * edge)
+        lons = np.arange(west - 0.25 * edge_lon, east + 0.3 * edge_lon, 0.05 * edge_lon)
+        return {h3.str_to_int(h3.latlng_to_cell(lat, lon, self.partition_level))
+                for lat in lats for lon in lons}
 
     def global_grid(self):
         return "EPSG:4326", -180.0, 90.0, self.res
