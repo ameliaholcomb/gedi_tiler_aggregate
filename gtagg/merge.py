@@ -10,7 +10,10 @@ GeoTIFF per period.
 import math
 import os
 import re
+import shutil
 import tempfile
+
+import fsspec
 
 import numpy as np
 import rasterio
@@ -61,6 +64,16 @@ def merge(name, folder=None, to="."):
     the folder `to`; then remove the run's part files."""
     spec, files, parts = finished_run(name, folder)
     data = sorted(p for p in parts.values() if p.endswith(".parquet"))
+    merged = [f for f in files if os.path.basename(f) == f"{name}.parquet"]
+    if not parts and merged:
+        # A run of one job, which merged its own results: fetch them.
+        fs, there = store.fs_path(os.path.dirname(merged[-1]))
+        for f in fs.glob(f"{there}/{name}.parquet") + fs.glob(f"{there}/{name}*.tif"):
+            out = store.join(to, os.path.basename(f))
+            with fs.open(f, "rb") as src, fsspec.open(out, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            print(f"Wrote {out}")
+        return
     if not data:
         raise SystemExit(f"The run '{name}' found no GEDI shots: check its region, "
                          "dates and filter.")
@@ -83,8 +96,10 @@ def merge(name, folder=None, to="."):
             out = store.join(to, f"{name}_{label}.tif" if label else f"{name}.tif")
             store.put(tif, out)
             print(f"Wrote {out}")
-    # The merged files hold everything: remove the parts and job records.
-    pattern = re.compile(re.escape(name) + r"\.(part|job)-")
+    # The merged files hold everything: remove the parts, and the job records
+    # unless the merged files are left beside them, in a job's own folder.
+    kinds = "part" if to == folder else "part|job"
+    pattern = re.compile(re.escape(name) + rf"\.({kinds})-")
     old = [f for f in files if pattern.match(os.path.basename(f))]
     fs, _ = store.fs_path(old[0])
     fs.rm(old)

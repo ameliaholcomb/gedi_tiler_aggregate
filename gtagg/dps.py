@@ -30,8 +30,8 @@ def submissions(maap, name):
     still waiting or running)."""
     k, active = 0, 0
     while True:
-        found = call_maap_api(maap.listJobs, tag=f"{name}_{k + 1}", page_size=MAX_JOBS,
-                              get_job_details=False).json().get("jobs", [])
+        found = call_maap_api(maap.listJobs, tag=f"{name}_{k + 1}",
+                              page_size=MAX_JOBS).json().get("jobs", [])
         if not found:
             return k, active
         status = collections.Counter(next(iter(j.values())).get("status") for j in found)
@@ -83,7 +83,8 @@ def run_on_dps(tool, opts, to, version, queue, jobs=None):
                              "Run the same command again to submit the rest.")
         if k % 10 == 0 and k < len(todo):
             print(f"Submitted {k} of {len(todo)} jobs ...", flush=True)
+    where = "this folder" if to == "." else to
     print(f"Submitted {len(todo)} jobs for {len(partitions)} partitions of work.\n"
           f"Watch them at {CONSOLE}/{tag}\n"
           "When they have ended, run this same command again. It resubmits any job that "
-          f"failed; when all have finished, it merges their results into {to}")
+          f"failed; when all have finished, it merges their results into {where}.")
