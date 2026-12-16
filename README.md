@@ -12,7 +12,7 @@ GB for any region size, and work splits cleanly across DPS jobs.
 ## Install
 
 ```bash
-git clone git@github.com:ameliaholcomb/gedi_tiler_aggregate.git
+git clone https://github.com/ameliaholcomb/gedi_tiler_aggregate.git
 cd gedi_tiler_aggregate
 conda env create -f environment.yml   # env "gtagg"
 conda activate gtagg
