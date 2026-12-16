@@ -1,0 +1,74 @@
+algorithm_name: gedi-tiler-sample
+algorithm_version: v1.0
+algorithm_description: >-
+  Read the values of a raster at every GEDI shot, from the tiled GEDI database. Gives a table with one row per shot.
+repository_url: https://github.com/ameliaholcomb/gedi_tiler_aggregate.git
+docker_container_url: mas.maap-project.org/root/maap-workspaces/custom_images/maap_base:v5.0.0
+build_command: gedi_tiler_aggregate/dps/build.sh
+run_command: gedi_tiler_aggregate/dps/sample.sh
+disk_space: 20GB
+queue: maap-dps-worker-8gb
+inputs:
+  config: []
+  file: []
+  positional:
+  - name: name
+    description: 'A short name for this run; the output files are named after it'
+    required: true
+    default: ''
+    test_value: 'test_sample'
+  - name: raster
+    description: 'The raster to read: a GeoTIFF, or a folder of GeoTIFF tiles'
+    required: true
+    default: ''
+    test_value: 's3://maap-ops-workspace/shared/ameliah/gtagg-test/jrc_tmf'
+  - name: region
+    description: 'Raster (everywhere the raster covers), or W,S,E,N in degrees, or a vector file'
+    required: true
+    default: 'raster'
+    test_value: '19.95,-1.05,20.05,-0.95'
+  - name: column_names
+    description: "Names for the raster's bands in the output table, separated by commas; none uses the raster's own"
+    required: true
+    default: 'none'
+    test_value: 'none'
+  - name: window
+    description: 'None, or statistics of the pixels around each shot, e.g. mode_3x3, mean_5x5'
+    required: true
+    default: 'none'
+    test_value: 'mode_3x3'
+  - name: variables
+    description: 'GEDI variables to add to the table, e.g. rh98, agbd_l4a; or none'
+    required: true
+    default: 'none'
+    test_value: 'rh98'
+  - name: quality_filter
+    description: 'Yes or no: keep only good-quality shots'
+    required: true
+    default: 'yes'
+    test_value: 'yes'
+  - name: start_date
+    description: 'Use shots from this date on (YYYY-MM-DD), or none'
+    required: true
+    default: 'none'
+    test_value: 'none'
+  - name: end_date
+    description: 'Use shots before this date (YYYY-MM-DD), or none'
+    required: true
+    default: 'none'
+    test_value: 'none'
+  - name: filter
+    description: "An extra condition on the database's columns, e.g. sensitivity_l2a > 0.98; or none"
+    required: true
+    default: 'none'
+    test_value: 'none'
+  - name: part
+    description: 'Which share of the work this job does: 1/1 is all of it, 3/20 is the third of 20 jobs'
+    required: true
+    default: '1/1'
+    test_value: '1/1'
+  - name: output_folder
+    description: "Dps (the job's own DPS output folder), or an s3:// folder to write to"
+    required: true
+    default: 'dps'
+    test_value: 'dps'

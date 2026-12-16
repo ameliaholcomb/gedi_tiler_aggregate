@@ -1,14 +1,7 @@
-"""Turn GEDI-H3 style options into SQL over the tiled GEDI database.
+"""SQL over the tiled GEDI database for a run's settings: shot filters,
+statistics and time windows."""
 
-Variables are columns of the database, or `name=SQL expression`, e.g.
-`rh98=rh_l2a[99]` (SQL lists are 1-indexed, so rh_l2a[99] is RH98).
-Filters (`--query`) are SQL boolean expressions, not pandas queries.
-"""
-
-import ast
 import datetime
-import json
-import os
 import re
 
 from dateutil.relativedelta import relativedelta
@@ -31,20 +24,7 @@ QUALITY = {
         "elev_highestreturn_outlier_flag_l4c = 0",
     ],
 }
-POWER_BEAMS = ("BEAM0101", "BEAM0110", "BEAM1000", "BEAM1011")
 TIME_UNITS = ("years", "months", "weeks", "days")
-
-
-def parse_variables(items):
-    """{output name: SQL expression} from `col` or `name=expr` items."""
-    out = {}
-    for item in items or []:
-        name, sep, expr = item.partition("=")
-        name = name.strip()
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
-            raise ValueError(f"Bad variable name {name!r} in {item!r}")
-        out[name] = expr.strip() if sep else name
-    return out
 
 
 def products(exprs):
@@ -73,19 +53,15 @@ def where_sql(spec, columns):
     """SQL conditions (ANDed) for a spec's shot filters."""
     conds = []
     if spec["quality"]:
-        exprs = list(spec["variables"].values()) + [spec["query"] or ""]
+        exprs = list(spec["variables"].values()) + [spec["filter"] or ""]
         conds += quality_conditions(products(exprs), columns)
-    if spec["beam_type"] == "power":
-        conds.append(f"beam_name IN {POWER_BEAMS}")
-    elif spec["beam_type"] == "coverage":
-        conds.append(f"beam_name NOT IN {POWER_BEAMS}")
-    if spec["time_start"]:
-        conds.append(f"absolute_time >= TIMESTAMPTZ '{spec['time_start']} 00:00:00+00'")
-    if spec["time_end"]:
+    if spec["start_date"]:
+        conds.append(f"absolute_time >= TIMESTAMPTZ '{spec['start_date']} 00:00:00+00'")
+    if spec["end_date"]:
         # As GEDI-H3: up to the first instant of the end date.
-        conds.append(f"absolute_time <= TIMESTAMPTZ '{spec['time_end']} 00:00:00+00'")
-    if spec["query"]:
-        conds.append(f"({spec['query']})")
+        conds.append(f"absolute_time <= TIMESTAMPTZ '{spec['end_date']} 00:00:00+00'")
+    if spec["filter"]:
+        conds.append(f"({spec['filter']})")
     return conds
 
 
@@ -118,34 +94,12 @@ def agg_sql(func, expr):
     return _FUNCS[func].format(expr), func
 
 
-def parse_aggregation(text):
-    """GEDI-H3's -a: a function, a list, a {variable: function(s)} dict,
-    or a .json or text file (one function per line) holding one."""
-    text = text.strip()
-    if os.path.isfile(text):
-        with open(text) as f:
-            if text.endswith(".json"):
-                return json.load(f)
-            funcs = [ln.strip() for ln in f if ln.strip() and not ln.strip().startswith("#")]
-            return funcs if len(funcs) > 1 else funcs[0]
-    if text[:1] in "[{":
-        return ast.literal_eval(text)
-    return text
-
-
-def agg_columns(variables, agg):
-    """{output column: SQL} of every aggregate."""
-    if isinstance(agg, dict):
-        missing = set(agg) - set(variables)
-        if missing:
-            raise ValueError(f"Aggregation names unknown variables {sorted(missing)}")
-        per_var = agg
-    else:
-        per_var = {v: agg for v in variables}
+def agg_columns(variables, statistics):
+    """{output column: SQL} of every statistic of every variable."""
     out = {}
-    for var, funcs in per_var.items():
-        for func in [funcs] if isinstance(funcs, str) else funcs:
-            sql, suffix = agg_sql(func, variables[var])
+    for var, expr in variables.items():
+        for func in statistics:
+            sql, suffix = agg_sql(func, expr)
             out[f"{var}_{suffix}"] = sql
     return out
 

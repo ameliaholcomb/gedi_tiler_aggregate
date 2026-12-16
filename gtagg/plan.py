@@ -1,4 +1,7 @@
-"""Plan a run: which partitions to compute and which database tiles each reads."""
+"""Plan a run: its partitions, and the database tiles each one reads."""
+
+import os
+import tempfile
 
 import geopandas as gpd
 import shapely
@@ -9,16 +12,24 @@ from gtagg import grids, store
 
 
 def read_region(region):
-    """A GeoDataFrame from a vector file or a 'W,S,E,N' box."""
-    parts = region.split(",")
-    if len(parts) == 4:
+    """One lon/lat shape from 'W,S,E,N' or a vector file, local or s3://."""
+    numbers = region.split(",")
+    if len(numbers) == 4:
         try:
-            box = shapely.box(*map(float, parts))
+            return shapely.box(*map(float, numbers))
         except ValueError:
             pass
-        else:
-            return gpd.GeoDataFrame(geometry=[box], crs="EPSG:4326")
-    return gpd.read_file(region)
+    fs, path = store.fs_path(region)
+    if not fs.exists(path):
+        raise SystemExit(f"The region must be W,S,E,N (in degrees) or a vector file; "
+                         f"there is no file {region}.")
+    with tempfile.TemporaryDirectory() as tmp:
+        # With the files beside it: a shapefile is several files.
+        stem = os.path.splitext(path)[0]
+        for f in fs.glob(stem + ".*"):
+            fs.get_file(f, os.path.join(tmp, os.path.basename(f)))
+        gdf = gpd.read_file(os.path.join(tmp, os.path.basename(path)))
+    return gdf.to_crs("EPSG:4326").union_all()
 
 
 def database_tiles(con):
@@ -29,7 +40,7 @@ def database_tiles(con):
     """).fetchall()}
 
 
-def plan_partitions(grid, tile_ids):
+def partitions(grid, tile_ids):
     """{partition id: sorted tile ids whose shots may fall in it}."""
     if grid.kind == "tile":
         return {tile: [tile] for tile in sorted(tile_ids)}
@@ -40,30 +51,7 @@ def plan_partitions(grid, tile_ids):
     return {pid: sorted(tiles) for pid, tiles in sorted(plan.items())}
 
 
-def make_plan(spec, region_gdf=None):
-    """Write the spec, plan and region of a new dataset, or check that an
-    existing one was planned with the same spec. Returns the plan."""
-    out = spec["output"]
-    if store.exists(store.join(out, "_spec.json")):
-        old = store.read_json(store.join(out, "_spec.json"))
-        if old != spec:
-            raise SystemExit(
-                f"{out} already holds a dataset made with different options. "
-                "Use a new --output, or delete the old one first."
-            )
-        print(f"Resuming the dataset in {out}")
-        return store.read_json(store.join(out, "_plan.json"))
-
-    con = store.connect(spec["database"])
-    tiles = database_tiles(con)
-    con.close()
-    if region_gdf is not None:
-        tiles &= set(ducky.covering_tile_ids(region_gdf))
-    grid = grids.make_grid(spec["grid"], spec["level"])
-    plan = plan_partitions(grid, tiles)
-    if region_gdf is not None:
-        store.write_region(out, region_gdf.to_crs("EPSG:4326"))
-    store.write_json(store.join(out, "_plan.json"), plan)
-    store.write_json(store.join(out, "_spec.json"), spec)
-    print(f"Planned {len(plan)} partitions over {len(tiles)} database tiles in {out}")
-    return plan
+def make_plan(con, grid, region):
+    """The partitions of a run over a region (a lon/lat shape)."""
+    covering = ducky.covering_tile_ids(gpd.GeoDataFrame(geometry=[region], crs="EPSG:4326"))
+    return partitions(grid, database_tiles(con) & set(covering))

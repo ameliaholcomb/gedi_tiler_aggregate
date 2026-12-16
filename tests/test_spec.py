@@ -1,4 +1,4 @@
-"""Options to SQL: quality filters, aggregations, time windows."""
+"""Settings to SQL: quality filters, statistics, time windows."""
 
 import pytest
 
@@ -9,13 +9,6 @@ COLUMNS = {
     "l4a_quality_flag_rel3_l4a", "degrade_include_flag_l4a",
     "elev_highestreturn_outlier_flag_l4a", "l4c_quality_flag_rel3_l4c",
 }
-
-
-def test_variables():
-    assert spec.parse_variables(["agbd_l4a", "rh98=rh_l2a[99]"]) == {
-        "agbd_l4a": "agbd_l4a", "rh98": "rh_l2a[99]"}
-    with pytest.raises(ValueError):
-        spec.parse_variables(["rh 98=rh_l2a[99]"])
 
 
 def test_quality_l2a_always():
@@ -49,16 +42,8 @@ def test_agg_columns():
     variables = {"rh98": "rh98", "agbd": "agbd"}
     assert list(spec.agg_columns(variables, ["mean", "p95"])) == [
         "rh98_mean", "rh98_percentile_95", "agbd_mean", "agbd_percentile_95"]
-    cols = spec.agg_columns(variables, {"rh98": ["median", "count"]})
-    assert cols == {"rh98_median": "median(rh98)", "rh98_count": "count(rh98)"}
-    with pytest.raises(ValueError):
-        spec.agg_columns(variables, "mode")
-
-
-def test_parse_aggregation():
-    assert spec.parse_aggregation("mean") == "mean"
-    assert spec.parse_aggregation("['mean','std']") == ["mean", "std"]
-    assert spec.parse_aggregation("{'a': 'mean'}") == {"a": "mean"}
+    assert spec.agg_columns({"rh98": "rh98"}, ["median", "count"]) == {
+        "rh98_median": "median(rh98)", "rh98_count": "count(rh98)"}
 
 
 def test_time_windows():

@@ -1,0 +1,74 @@
+algorithm_name: gedi-tiler-aggregate
+algorithm_version: v1.0
+algorithm_description: >-
+  Map statistics of GEDI variables (e.g. mean RH98) on a grid of squares or H3 hexagons, from the tiled GEDI database. Gives a GeoTIFF and a table.
+repository_url: https://github.com/ameliaholcomb/gedi_tiler_aggregate.git
+docker_container_url: mas.maap-project.org/root/maap-workspaces/custom_images/maap_base:v5.0.0
+build_command: gedi_tiler_aggregate/dps/build.sh
+run_command: gedi_tiler_aggregate/dps/aggregate.sh
+disk_space: 20GB
+queue: maap-dps-worker-8gb
+inputs:
+  config: []
+  file: []
+  positional:
+  - name: name
+    description: 'A short name for this run; the output files are named after it'
+    required: true
+    default: ''
+    test_value: 'test_map'
+  - name: region
+    description: 'The area to map: W,S,E,N in degrees, or a vector file (.gpkg, .geojson, .shp)'
+    required: true
+    default: ''
+    test_value: '-84.5,44,-84,44.5'
+  - name: variables
+    description: 'What to map, separated by commas: rh98 (or any rhNN), or database columns such as agbd_l4a'
+    required: true
+    default: ''
+    test_value: 'rh98'
+  - name: statistics
+    description: 'One or more of mean, median, std, min, max, sum, count, p95 (any pNN), separated by commas'
+    required: true
+    default: 'mean'
+    test_value: 'mean'
+  - name: grid
+    description: 'Cell size: 1m, 5m, 25m, 100m, 200m, 1km, 2km, 10km, 20km, 40km, 80km, 160km for squares, or h3_6 (any h3_N) for H3 hexagons'
+    required: true
+    default: '1km'
+    test_value: '1km'
+  - name: quality_filter
+    description: 'Yes or no: keep only good-quality shots'
+    required: true
+    default: 'yes'
+    test_value: 'yes'
+  - name: start_date
+    description: 'Use shots from this date on (YYYY-MM-DD), or none'
+    required: true
+    default: 'none'
+    test_value: 'none'
+  - name: end_date
+    description: 'Use shots before this date (YYYY-MM-DD), or none'
+    required: true
+    default: 'none'
+    test_value: 'none'
+  - name: time_step
+    description: "None for one map, or e.g. '1 year' or '6 months' for a map of each period between start_date and end_date"
+    required: true
+    default: 'none'
+    test_value: 'none'
+  - name: filter
+    description: "An extra condition on the database's columns, e.g. sensitivity_l2a > 0.98; or none"
+    required: true
+    default: 'none'
+    test_value: 'none'
+  - name: part
+    description: 'Which share of the work this job does: 1/1 is all of it, 3/20 is the third of 20 jobs'
+    required: true
+    default: '1/1'
+    test_value: '1/1'
+  - name: output_folder
+    description: "Dps (the job's own DPS output folder), or an s3:// folder to write to"
+    required: true
+    default: 'dps'
+    test_value: 'dps'

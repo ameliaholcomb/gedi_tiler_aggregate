@@ -1,17 +1,15 @@
 [project]
 name = "gtagg"
-version = "0.1.0"
-description = "GEDI-H3 style aggregation, rasterization and raster sampling on the tiled GEDI database, run on MAAP DPS"
+version = "1.0"
+description = "Maps of GEDI variables, and raster values at GEDI shots, from the tiled GEDI database on MAAP"
 requires-python = ">=3.12"
 # Install with environment.yml: rasterio must come from conda-forge.
 dependencies = []
 
 [project.scripts]
 gt_aggregate = "gtagg.cli:gt_aggregate"
-gt_from_img = "gtagg.cli:gt_from_img"
-gt_rasterize = "gtagg.cli:gt_rasterize"
+gt_sample = "gtagg.cli:gt_sample"
 gt_merge = "gtagg.cli:gt_merge"
-gt_run = "gtagg.cli:gt_run"
 
 [build-system]
 requires = ["setuptools>=64", "wheel"]

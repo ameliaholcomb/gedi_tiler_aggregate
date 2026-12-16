@@ -121,8 +121,6 @@ class EGI:
         self.res = EGI_RES[level]
         self.per_tile = round(EGI_OUTER / self.res)
         self.cell_col = f"egi{level:02d}"
-        self.partition_col = "egi12"
-        self.id_type = "UBIGINT"
 
     def cell_sql(self):
         return egi_hash_sql(self.level)
@@ -180,11 +178,10 @@ class H3:
         self.level = level
         self.partition_level = min(level, PARTITION_H3)
         self.cell_col = f"h3_{level:02d}"
-        self.partition_col = f"h3_{self.partition_level:02d}"
-        self.id_type = "BIGINT"
-        # As GEDI-H3: pixels of twice the mean edge length, here in degrees
-        # at the equator, on a global EPSG:4326 grid.
-        self.res = 2 * h3.average_hexagon_edge_length(level, "m") / 111_320
+        # Raster pixels of the mean edge length, in degrees at the equator,
+        # on a global EPSG:4326 grid: small enough that every hexagon holds
+        # a pixel centre. (GEDI-H3's are twice that, and skip some hexagons.)
+        self.res = h3.average_hexagon_edge_length(level, "m") / 111_320
 
     def cell_sql(self):
         # The hexagon the shot is in. (Not an ancestor of its h3_12 cell,
@@ -224,7 +221,6 @@ class H3:
 class Tile:
     """Partitions for per-shot outputs: the database's tiles themselves."""
     kind = "tile"
-    partition_col = "tile_id"
 
     def cell_sql(self):
         return "tile_id"
@@ -238,6 +234,11 @@ def make_grid(kind, level):
 
 
 # --- 1 x 1 degree database tiles ---------------------------------------------
+
+def tile_id(lon, lat):
+    """The id of the tile whose west edge is `lon` and north edge `lat`."""
+    return f"{'N' if lat >= 0 else 'S'}{abs(lat):02d}_{'E' if lon >= 0 else 'W'}{abs(lon):03d}"
+
 
 def tile_box(tile_id):
     """(west, south, east, north) of a tile id like N07_W063 (its top left corner)."""

@@ -1,1 +1,4 @@
-"""GEDI-H3's aggregate, rasterize and from_img, on the tiled GEDI database."""
+"""Maps of GEDI variables, and raster values at GEDI shots, from the tiled GEDI database."""
+
+# The registered DPS algorithm version that matches this code.
+VERSION = "v1.0"

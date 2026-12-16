@@ -5,7 +5,7 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 
-from gtagg import sample
+from gtagg import options, sample
 
 RES = 0.01
 
@@ -34,44 +34,43 @@ def tiles(tmp_path):
     return d, a, b
 
 
-def read(path, cols, rows, windows=(), bands=(0,), west=10.0):
+def read(path, cols, rows, windows="none", west=10.0):
     with rasterio.open(path) as src:
-        names = sample.band_names(path, src, list(bands))
+        names = sample.band_names(path, src)
         lon, lat = centres(cols, rows, west)
-        return sample.sample(src, lon, lat, list(bands), names,
-                             sample.parse_window_specs(windows))
+        ops = [{"band": 0, **w} for w in options.window(windows)]
+        return sample.sample(src, lon, lat, [0], names, ops)
 
 
 def test_mosaic(tiles, tmp_path):
     d, a, b = tiles
-    vrt = str(tmp_path / "image.vrt")
-    sample.build_mosaic(sample.find_images([str(d)]), vrt)
+    vrt = sample.open_path(str(d), str(tmp_path))
     # in a; in the gap; in b; off the mosaic
-    out = read(vrt, [9, 12, 15, 25], [4, 4, 4, 4], ["031", "037"])
-    np.testing.assert_array_equal(out["image_b0"], [a[4, 9], np.nan, b[4, 0], np.nan])
-    np.testing.assert_allclose(out["image_b0_mean_3x3"][[0, 2]],
+    out = read(vrt, [9, 12, 15, 25], [4, 4, 4, 4], "mean_3x3, count_3x3")
+    np.testing.assert_array_equal(out["mosaic_b1"], [a[4, 9], np.nan, b[4, 0], np.nan])
+    np.testing.assert_allclose(out["mosaic_b1_mean_3x3"][[0, 2]],
                                [a[3:6, 8:10].mean(), b[3:6, 0:2].mean()])
-    np.testing.assert_array_equal(out["image_b0_count_3x3"][:3], [6, 0, 6])
+    np.testing.assert_array_equal(out["mosaic_b1_count_3x3"][:3], [6, 0, 6])
 
 
 def test_window_across_tiles(tmp_path):
     a, b = np.arange(1, 201, dtype="uint16").reshape(2, 10, 10)
     images = [write(tmp_path / "a.tif", a, 10.0), write(tmp_path / "b.tif", b, 10.1)]
-    vrt = str(tmp_path / "image.vrt")
+    vrt = str(tmp_path / "mosaic.vrt")
     sample.build_mosaic(images, vrt)
     both = np.hstack([a, b])
-    out = read(vrt, [9, 10], [5, 5], ["031"])
-    np.testing.assert_allclose(out["image_b0_mean_3x3"],
+    out = read(vrt, [9, 10], [5, 5], "mean_3x3")
+    np.testing.assert_allclose(out["mosaic_b1_mean_3x3"],
                                [both[4:7, 8:11].mean(), both[4:7, 9:12].mean()])
 
 
 def test_nodata_and_raster_edge(tmp_path):
     a = np.arange(1, 101, dtype="int16").reshape(10, 10)
     a[0, 1] = -1
-    out = read(write(tmp_path / "a.tif", a, 10.0, nodata=-1), [0, 1], [0, 0], ["030", "037"])
-    np.testing.assert_array_equal(out["a_b0"], [1, np.nan])
-    np.testing.assert_array_equal(out["a_b0_count_3x3"], [3, 5])
-    np.testing.assert_array_equal(out["a_b0_sum_3x3"], [1 + 11 + 12, 1 + 3 + 11 + 12 + 13])
+    out = read(write(tmp_path / "a.tif", a, 10.0, nodata=-1), [0, 1], [0, 0], "sum_3x3, count_3x3")
+    np.testing.assert_array_equal(out["a_b1"], [1, np.nan])
+    np.testing.assert_array_equal(out["a_b1_count_3x3"], [3, 5])
+    np.testing.assert_array_equal(out["a_b1_sum_3x3"], [1 + 11 + 12, 1 + 3 + 11 + 12 + 13])
 
 
 def test_find_images(tiles):
@@ -90,9 +89,9 @@ def test_blocks(tmp_path, monkeypatch):
     a = np.random.default_rng(1).integers(1, 9, (40, 40)).astype("uint8")
     path = write(tmp_path / "a.tif", a, 10.0, nodata=3)
     pts = np.random.default_rng(2).integers(0, 40, (2, 500))
-    whole = read(path, *pts, ["031", "053", "037"])
+    whole = read(path, *pts, "mean_3x3, mode_5x5, count_3x3")
     monkeypatch.setattr(sample, "BLOCK", 7)
-    for name, values in read(path, *pts, ["031", "053", "037"]).items():
+    for name, values in read(path, *pts, "mean_3x3, mode_5x5, count_3x3").items():
         np.testing.assert_array_equal(values, whole[name])
     want = np.where(a == 3, np.nan, a)[pts[1], pts[0]]
-    np.testing.assert_array_equal(whole["a_b0"], want)
+    np.testing.assert_array_equal(whole["a_b1"], want)

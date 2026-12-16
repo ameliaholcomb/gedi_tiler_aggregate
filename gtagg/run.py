@@ -1,9 +1,9 @@
-"""Compute partitions of a planned dataset: what each DPS job runs.
+"""Do the work of one job: compute its share of a run's partitions.
 
 Every partition is one DuckDB query over only the database tiles it
-touches, written to parts/<partition id>.parquet. Memory stays at a few
-GB whatever the size of the region, and finished partitions are skipped,
-so a failed or cancelled run can simply be run again.
+touches, so memory stays at a few GB whatever the size of the region. A
+job works out the run's partitions from the options alone, so jobs need
+no shared files, and takes the partitions that fall to it (store.share).
 """
 
 import os
@@ -12,10 +12,11 @@ import time
 
 import rasterio
 import shapely
+from rasterio.warp import transform_bounds
 
 from gtiler.database import ducky
 
-from gtagg import grids, sample, spec as specs, store
+from gtagg import grids, merge, options, plan, sample, spec as specs, store
 
 
 def _region_clip(region, tiles):
@@ -66,15 +67,14 @@ def cell_geometry_sql(grid):
             f"'{grids.EGI_CRS}', 'OGC:CRS84', always_xy := true)")
 
 
-def aggregate_partition(con, spec, grid, pid, tiles, columns, region_wkt, out):
+def aggregate_partition(con, spec, grid, pid, tiles, columns, region_wkt, out, raster=None):
     names = list(spec["variables"])
     select = [f"{expr} AS {name}" for name, expr in spec["variables"].items()]
-    aggs = specs.agg_columns({n: n for n in names}, spec["aggregate"])
+    aggs = specs.agg_columns({n: n for n in names}, spec["statistics"])
     by = "cell, time_window" if spec["windows"] else "cell"
     con.sql(f"""
         COPY (
-            SELECT {pid}::{grid.id_type} AS {grid.partition_col},
-                   cell AS {grid.cell_col},
+            SELECT cell AS {grid.cell_col},
                    * EXCLUDE (cell),
                    {cell_geometry_sql(grid)} AS geometry
             FROM (
@@ -88,59 +88,86 @@ def aggregate_partition(con, spec, grid, pid, tiles, columns, region_wkt, out):
     """)
 
 
-def from_img_partition(con, spec, grid, pid, tiles, columns, region_wkt, out):
+def sample_partition(con, spec, grid, pid, tiles, columns, region_wkt, out, raster=None):
     select = ["shot_number", "lon_lowestmode", "lat_lowestmode"]
+    select += [f"{expr} AS {name}" for name, expr in spec["variables"].items()]
     df = con.sql(shots_sql(spec, grid, pid, tiles, columns, region_wkt, select)).df()
-    img = spec["image"]
-    with sample.raster_env(), rasterio.open(img["path"]) as src:
-        bands = img["bands"] if img["bands"] is not None else list(range(sample.band_count(src)))
-        names = sample.band_names(img["path"], src, bands, img["band_names"])
-        windows = sample.parse_window_specs(img["window"])
+    # Opened for each partition: the session's credentials expire.
+    with sample.raster_env(), rasterio.open(raster) as src:
+        bands = list(range(sample.band_count(src)))
+        names = sample.band_names(spec["raster"]["path"], src, spec["raster"]["column_names"])
+        windows = [{"band": b, **w} for b in bands for w in spec["raster"]["window"]]
         values = sample.sample(src, df.lon_lowestmode.values, df.lat_lowestmode.values,
-                               bands, names, windows, img["fillna"])
+                               bands, names, windows)
     for col, v in values.items():
         df[col] = v
-    if img["dropna"]:
-        df = df[df[list(values)].notna().any(axis=1)]
-    df[grid.partition_col] = pid
-    keep = ["shot_number", grid.partition_col] + (["time_window"] if spec["windows"] else [])
-    rel = con.from_df(df[keep + list(values) + ["lon_lowestmode", "lat_lowestmode"]])
-    geo = ", ST_Point(lon_lowestmode, lat_lowestmode) AS geometry" if img["geo"] else ""
+    rel = con.from_df(df)
     con.sql(f"""
-        COPY (SELECT * EXCLUDE (lon_lowestmode, lat_lowestmode){geo} FROM rel) TO '{out}'
+        COPY (
+            SELECT shot_number, cell AS tile_id,
+                   * EXCLUDE (shot_number, cell, lon_lowestmode, lat_lowestmode),
+                   ST_Point(lon_lowestmode, lat_lowestmode) AS geometry
+            FROM rel
+        ) TO '{out}'
     """)
 
 
-def run(dataset, partitions=None, threads=None):
-    """Compute the given partitions (default: all unfinished ones)."""
-    spec = store.read_json(store.join(dataset, "_spec.json"))
-    plan = store.read_json(store.join(dataset, "_plan.json"))
-    region = store.read_region(dataset)
-    grid = grids.make_grid(spec["grid"], spec["level"])
-    done = store.done_partitions(dataset)
-    todo = [p for p in (partitions or plan) if p not in done]
-    if not todo:
-        print("All partitions are finished.")
-        return
-    print(f"{len(todo)} partitions to compute", flush=True)
+def raster_extent(raster):
+    """'W,S,E,N' of a raster, in degrees."""
+    with sample.raster_env(), rasterio.open(raster) as src:
+        return ",".join(map(str, transform_bounds(src.crs, "EPSG:4326", *src.bounds)))
 
-    con = store.connect(spec["database"], threads=threads, h3=grid.kind == "h3")
+
+def prepare(spec, tmp):
+    """Check a run's options against the database and its files, and plan it.
+    Returns (connection, grid, database columns, region, plan, raster)."""
+    grid = grids.make_grid(spec["grid"], spec["level"])
+    con = store.connect(spec["database"], h3=grid.kind == "h3")
     columns = {r[0] for r in con.sql("DESCRIBE gedi_dl.data").fetchall()}
-    compute = {"aggregate": aggregate_partition, "from_img": from_img_partition}[spec["tool"]]
-    for i, pid in enumerate(todo):
-        t = time.time()
-        ducky.refresh_credentials(con)  # MAAP credentials expire after ~1 hour
-        tiles = plan[pid]
-        out = store.part_path(dataset, pid)
-        # Write locally, then upload in one piece: a part is complete or absent.
-        with tempfile.TemporaryDirectory() as tmp:
+    options.check_columns(spec, columns)
+    raster = None
+    if spec["tool"] == "sample":
+        raster = sample.open_path(spec["raster"]["path"], tmp)
+    region = plan.read_region(spec["region"] or raster_extent(raster))
+    return con, grid, columns, region, plan.make_plan(con, grid, region), raster
+
+
+def job(spec, part=(1, 1), folder="output", threads=None):
+    """Compute job `part` = (i, n) of a run, writing to `folder`. A run of a
+    single job (1, 1) also merges its results into the finished files."""
+    i, n = part
+    name = spec["name"]
+    compute = {"aggregate": aggregate_partition, "sample": sample_partition}[spec["tool"]]
+    with tempfile.TemporaryDirectory() as tmp:
+        con, grid, columns, region, partitions, raster = prepare(spec, tmp)
+        if threads:
+            con.sql(f"SET threads = {threads}")
+        files = store.run_files(name, folder)
+        store.check_same_run(name, store.jobs(name, files), spec)
+        mine = [p for p in partitions if store.share(p, n) == i]
+        done = store.parts(name, files)
+        todo = [p for p in mine if p not in done]
+        print(f"Job {i} of {n}: {len(mine)} of the run's {len(partitions)} partitions"
+              + (f", {len(mine) - len(todo)} already finished" if len(todo) < len(mine) else ""),
+              flush=True)
+        for k, pid in enumerate(todo):
+            t = time.time()
+            ducky.refresh_credentials(con)  # MAAP credentials expire after ~1 hour
+            tiles = partitions[pid]
+            # Write here, then copy in one piece: a part is complete or absent.
             local = os.path.join(tmp, "part.parquet")
-            compute(con, spec, grid, pid, tiles, columns, _region_clip(region, tiles), local)
-            if con.sql(f"SELECT count(*) FROM '{local}'").fetchone()[0] == 0:
-                # No shots: mark it done, but keep empty files (whose
-                # geometry column has no type) out of the dataset.
+            compute(con, spec, grid, pid, tiles, columns, _region_clip(region, tiles),
+                    local, raster)
+            empty = con.sql(f"SELECT count(*) FROM '{local}'").fetchone()[0] == 0
+            if empty:
+                # Mark it done, but keep empty files (whose geometry column
+                # has no type) out of the results.
                 open(local, "w").close()
-                out = out.removesuffix(".parquet") + ".empty"
-            store.put(local, out)
-        print(f"{i + 1}/{len(todo)} partition {pid} ({len(tiles)} tiles) "
-              f"in {time.time() - t:.0f}s", flush=True)
+            store.put(local, store.join(folder, store.part_file(name, pid, empty)))
+            print(f"{k + 1}/{len(todo)} partition {pid} ({len(tiles)} tiles) "
+                  f"in {time.time() - t:.0f}s", flush=True)
+        con.close()
+    store.put_json({"id": spec["id"], "spec": spec, "partitions": mine},
+                   store.join(folder, store.job_file(name, i, n)))
+    if n == 1:
+        merge.merge(name, folder, to=folder, remove_parts=True)

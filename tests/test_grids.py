@@ -106,5 +106,5 @@ def test_h3_plan_covers_every_shot(level):
 def test_tile_plan():
     from gtagg import plan
     tiles = {"S01_E020", "N00_E020"}
-    assert plan.plan_partitions(grids.make_grid("tile", None), tiles) == {
+    assert plan.partitions(grids.make_grid("tile", None), tiles) == {
         t: [t] for t in tiles}

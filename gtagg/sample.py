@@ -1,10 +1,8 @@
-"""Sample raster values at GEDI shots (GEDI-H3's gh3_from_img).
+"""Read raster values at GEDI shots.
 
-Each shot takes the value of the pixel it falls in. Window operations
-(`-w BZO`: band B, odd window size Z, operation O) summarise the Z x Z
-pixels around that pixel. Unlike GEDI-H3, which filters the whole raster
-with scipy, they skip NoData pixels (and pixels off the raster's edge)
-rather than propagating them.
+Each shot takes the value of the pixel it falls in. Window statistics
+(e.g. mode_3x3) summarise the pixels around that pixel, skipping NoData
+pixels and pixels off the raster's edge.
 """
 
 import os
@@ -22,28 +20,20 @@ from rasterio.windows import Window
 from pyproj import Transformer
 
 BLOCK = 2048  # pixels: the raster is read in blocks of this size
-WINDOW_OPS = {0: "sum", 1: "mean", 2: "median", 3: "mode", 4: "std",
-              5: "min", 6: "max", 7: "count", 8: "range"}
-
-
-def parse_window_specs(specs):
-    """[{band, size, op}] from 3-digit specs like '033' (GEDI-H3's -w)."""
-    out = []
-    for spec in specs or []:
-        if not re.fullmatch(r"\d{3}", spec):
-            raise ValueError(f"Window spec must be 3 digits (band/size/op), got {spec!r}")
-        band, size, op = map(int, spec)
-        if size % 2 == 0:
-            raise ValueError(f"Window size must be odd, got {size} in {spec!r}")
-        if op not in WINDOW_OPS:
-            raise ValueError(f"Window op must be 0-8, got {op} in {spec!r}")
-        out.append({"band": band, "size": size, "op": WINDOW_OPS[op]})
-    return out
-
-
 def raster_env():
     """GDAL settings to read rasters on S3 with this session's credentials."""
     return rasterio.Env(session=AWSSession(boto3.Session()), GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR")
+
+
+def open_path(raster, tmp):
+    """What to open for the `raster` option: the raster itself, or, for a
+    folder or wildcard of tiles, a mosaic of them written to `tmp`."""
+    images = find_images([raster])
+    if len(images) == 1:
+        return images[0]
+    vrt = os.path.join(tmp, "mosaic.vrt")
+    build_mosaic(images, vrt)
+    return vrt
 
 
 def find_images(args):
@@ -86,22 +76,19 @@ def band_count(src):
     return sum(c != ColorInterp.alpha for c in src.colorinterp)
 
 
-def band_names(image, src, bands, names=None):
-    """Column names of all the raster's bands, as GEDI-H3 names them: the
-    band descriptions, else {image name}_bN; then `names`, if given, for
-    the selected `bands`."""
+def band_names(raster, src, names=None):
+    """Column names of the raster's bands: `names` if given, else the band
+    descriptions stored in the raster, else {raster name}_b1, _b2, ..."""
     n = band_count(src)
-    if all(src.descriptions[:n]):
-        out = list(src.descriptions[:n])
-    else:
-        prefix = re.sub(r"\s+", "_", os.path.splitext(os.path.basename(image.rstrip("/")))[0])
-        out = [f"{prefix}_b{i}" for i in range(n)]
     if names:
-        if len(names) != len(bands):
-            raise ValueError(f"{len(names)} band names for {len(bands)} bands")
-        for b, n in zip(bands, names):
-            out[b] = n
-    return out
+        if len(names) != n:
+            raise SystemExit(f"column_names has {len(names)} names, but the raster "
+                             f"has {n} band{'s' if n > 1 else ''}.")
+        return names
+    if all(src.descriptions[:n]):
+        return list(src.descriptions[:n])
+    prefix = re.sub(r"\W+", "_", os.path.splitext(os.path.basename(raster.rstrip("/")))[0])
+    return [f"{prefix.strip('_')}_b{i + 1}" for i in range(n)]
 
 
 def _mode(w):

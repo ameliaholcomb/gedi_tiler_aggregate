@@ -1,64 +1,55 @@
-"""Compute a dataset's unfinished partitions as a batch of DPS jobs.
+"""Submit a run as DPS jobs: job i of n does the i-th share of the work."""
 
-A submission splits the unfinished partitions among n jobs, all sharing one
-DPS identifier, <batch>_<generation>, which names the batch's page on the
-MAAP console. The split is saved to <dataset>/_jobs/<batch>_<generation>.json,
-and job i computes its i-th share. Rerunning gt_aggregate / gt_from_img once
-a batch ends submits a new generation for any partitions still unfinished.
-"""
-
-import os
+import tempfile
 import time
 
 from gtiler.common.s3_utils import call_maap_api
 
-from gtagg import store
+from gtagg import options, run, store
 
-ALGO_ID = "gedi-tiler-aggregate"
+ALGORITHMS = {"aggregate": "gedi-tiler-aggregate", "sample": "gedi-tiler-sample"}
 CONSOLE = "https://console.maap-project.org/batches"
 
 
-def _generation(dataset, batch):
-    fs, p = store.fs_path(store.join(dataset, "_jobs"))
-    if not fs.exists(p):
-        return 1
-    prefix = f"{batch}_"
-    gens = [os.path.basename(f).removeprefix(prefix).removesuffix(".json")
-            for f in fs.ls(p, refresh=True) if os.path.basename(f).startswith(prefix)]
-    return max([int(g) for g in gens if g.isdigit()], default=0) + 1
+def submit(tool, opts, n_jobs, version, queue, burst=50, pause=180):
+    """Submit the unfinished jobs of a run. `opts` are the tool's options as
+    text; output_folder is 'dps' or an s3:// folder."""
+    spec = options.make_spec(tool, opts)
+    name = spec["name"]
+    folder = None if opts["output_folder"] == "dps" else opts["output_folder"]
+    merge_hint = f"gt_merge --name {name}" + (f" --output_folder {folder}" if folder else "")
 
+    # Check the options here, where mistakes are quick to fix.
+    with tempfile.TemporaryDirectory() as tmp:
+        con, *_, partitions, _ = run.prepare(spec, tmp)
+        con.close()
+    if not partitions:
+        raise SystemExit("The database has no GEDI shots in this region.")
+    n = min(n_jobs, len(partitions))
+    finished = store.jobs(name, store.run_files(name, folder))
+    store.check_same_run(name, finished, spec)
+    todo = [i for i in range(1, n + 1) if (i, n) not in finished]
+    if not todo:
+        print(f"All {n} jobs of '{name}' have finished. To get the results:\n  {merge_hint}")
+        return
+    if len(todo) < n:
+        print(f"{n - len(todo)} of {n} jobs have finished; submitting the other {len(todo)}.")
 
-def submit(dataset, todo, n_jobs, batch, algo_version,
-           queue="maap-dps-worker-8gb", burst=50, pause=180):
-    from maap.maap import MAAP
-
-    if not dataset.startswith("s3://"):
-        raise SystemExit("DPS jobs need the dataset on S3 (-o s3://...)")
-    batch = batch or f"gt_{os.path.basename(dataset)}"
-    tag = f"{batch}_{_generation(dataset, batch)}"
-    n_jobs = min(n_jobs, len(todo))
-    # Interleaved, so each job gets a mix of large and small partitions.
-    shares = [todo[i::n_jobs] for i in range(n_jobs)]
-    store.write_json(store.join(dataset, "_jobs", f"{tag}.json"), shares)
-    print(f"Submitting {n_jobs} jobs for {len(todo)} partitions as batch {tag}")
-
-    maap = call_maap_api(MAAP, maap_host="api.maap-project.org")
-    for i in range(n_jobs):
+    tag = f"{name}_{time.strftime('%Y%m%d-%H%M')}"
+    maap = store.maap()
+    for k, i in enumerate(todo):
         job = call_maap_api(
-            maap.submitJob, identifier=tag, algo_id=ALGO_ID, version=algo_version,
-            queue=queue, dataset=dataset, tag=tag, job=str(i),
+            maap.submitJob, identifier=tag, algo_id=ALGORITHMS[tool], version=version,
+            queue=queue, **{**opts, "part": f"{i}/{n}"},
         )
         if job.status == "failed":
-            raise SystemExit(f"Job {i} failed to submit: {job.error_details}\n"
-                             "Rerun the same command to submit the rest.")
+            raise SystemExit(f"Job {i} could not be submitted: {job.error_details}\n"
+                             "Run the same command again to submit the rest.")
         # Bursts of submissions can overload the MAAP API.
-        if (i + 1) % burst == 0 and i + 1 < n_jobs:
-            print(f"Submitted {i + 1}/{n_jobs}; pausing {pause} s")
+        if (k + 1) % burst == 0 and k + 1 < len(todo):
+            print(f"Submitted {k + 1}/{len(todo)}; pausing {pause} s")
             time.sleep(pause)
-    print(f"Submitted {n_jobs} jobs. Follow them at {CONSOLE}/{tag}\n"
-          "When they end, rerun the same command: it resubmits any unfinished "
-          "partitions, or says that all are finished.")
-
-
-def job_partitions(dataset, tag, job):
-    return store.read_json(store.join(dataset, "_jobs", f"{tag}.json"))[job]
+    print(f"Submitted {len(todo)} jobs for {len(partitions)} partitions.\n"
+          f"Watch them at {CONSOLE}/{tag}\n"
+          "When they have all ended, run this same command again: it resubmits any "
+          f"job that failed. When it says all have finished:\n  {merge_hint}")
